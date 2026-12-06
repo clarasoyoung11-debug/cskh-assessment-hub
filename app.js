@@ -1,6 +1,7 @@
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const store=(k,v)=>localStorage.setItem('cskh_'+k,JSON.stringify(v));const load=(k,d)=>{try{return JSON.parse(localStorage.getItem('cskh_'+k))??d}catch{return d}};
 let state={page:'home',user:null,mode:'demo',client:null,qs:load('questions',window.DEFAULT_QUESTIONS),attempts:load('attempts',[]),profiles:load('profiles',[{id:'demo-1',name:'Nguyễn Minh Anh',employee_code:'CS001',role:'employee',active:true},{id:'demo-2',name:'Trần Thảo Vy',employee_code:'CS002',role:'employee',active:true}]),exam:null,qindex:0,filter:'',detail:null,employeeToken:load('employeeToken',null),examSets:load('examSets',[]),reportMonth:'all',selectedExamIds:[]};
+let archivedQ=new Set(load('archivedQuestions',[])),archivedE=new Set(load('archivedSets',[])),archiveDbReady=false;
 const CATS=[...new Set(window.DEFAULT_QUESTIONS.map(q=>q.category))];
 const CAT_TRANSLATIONS={
 'Từ chối khoản vay':['Loan Application Rejection','贷款申请被拒'],
@@ -24,7 +25,7 @@ function setPage(p){state.page=p;state.detail=null;render()}
 function initClient(){let cfg=(window.CSKH_PUBLIC_SUPABASE?.key&&!window.CSKH_PUBLIC_SUPABASE.key.includes('PASTE_'))?window.CSKH_PUBLIC_SUPABASE:load('supabase',null);if(cfg?.url&&cfg?.key&&window.supabase){try{state.client=window.supabase.createClient(cfg.url,cfg.key);state.mode='cloud'}catch(e){notice(e.message)}}}
 async function startup(){initClient();if(state.client){const {data}=await state.client.auth.getSession();if(data.session)await loadCloudUser(data.session.user);else if(state.employeeToken){try{const r=await state.client.rpc('employee_history',{p_token:state.employeeToken});if(!r.error){state.user=load('employeeIdentity',null);state.attempts=r.data||[]}else{state.employeeToken=null;store('employeeToken',null)}}catch(e){}}}else state.user=load('demoUser',null);render()}
 async function loadCloudUser(authUser){try{const {data,error}=await state.client.from('profiles').select('*').eq('id',authUser.id).single();if(error)throw error;state.user=data;if(!data.active){await state.client.auth.signOut();state.user=null;notice('Tài khoản đã bị khóa');return}await refreshCloud()}catch(e){notice('Không tải được hồ sơ: '+e.message)}}
-async function refreshCloud(){if(!state.client||!state.user)return;const [q,a,p]=await Promise.all([isAdmin()?state.client.from('questions').select('*').order('sort_order'):Promise.resolve({data:[],error:null}),state.client.from('attempts').select('*').order('started_at',{ascending:false}),state.client.from('profiles').select('*').order('created_at',{ascending:false})]);if(q.error||a.error||p.error){notice('Không đồng bộ được: '+(q.error||a.error||p.error).message);return}state.qs=isAdmin()?q.data.map(x=>({id:x.id,category:x.category,type:x.type,question:x.question,options:x.options,correct:x.correct,explanation:x.explanation,guide:x.guide,points:x.points})):[];state.attempts=a.data;state.profiles=p.data;if(isAdmin()){const r=await state.client.from('exam_sets').select('*').order('exam_month',{ascending:false});if(!r.error)state.examSets=r.data;else notice('Chưa tải được kỳ thi: '+r.error.message)}}
+async function refreshCloud(){if(!state.client||!state.user)return;const [q,a,p]=await Promise.all([isAdmin()?state.client.from('questions').select('*').order('sort_order'):Promise.resolve({data:[],error:null}),state.client.from('attempts').select('*').order('started_at',{ascending:false}),state.client.from('profiles').select('*').order('created_at',{ascending:false})]);if(q.error||a.error||p.error){notice('Không đồng bộ được: '+(q.error||a.error||p.error).message);return}state.qs=isAdmin()?q.data.map(x=>({id:x.id,category:x.category,type:x.type,question:x.question,options:x.options,correct:x.correct,explanation:x.explanation,guide:x.guide,points:x.points})):[];state.attempts=a.data;state.profiles=p.data;if(isAdmin()){const r=await state.client.from('exam_sets').select('*').order('exam_month',{ascending:false});if(!r.error)state.examSets=r.data;else notice('Chưa tải được kỳ thi: '+r.error.message);await loadArchiveFlags()}}
 
 async function persistAttempt(a){if(state.client){const {error}=await state.client.from('attempts').upsert(a);if(error)throw error;await refreshCloud()}else{const idx=state.attempts.findIndex(x=>x.id===a.id);if(idx<0)state.attempts.unshift(a);else state.attempts[idx]=a;saveLocal()}}
 function render(){let active=!!state.user;$('#modePill').textContent=state.mode==='cloud'?'● CLOUD • SYNC':'● DEMO • LOCAL';$('#syncStatus').textContent=state.mode==='cloud'?'● Supabase trực tuyến':'● Dữ liệu trong trình duyệt';$('#identity').innerHTML=active?`<b>${esc(state.user.name)}</b><br><span>${esc(state.user.employee_code||'')} · ${isAdmin()?'QA / Quản trị':'Nhân viên'}</span>`:'Chưa đăng nhập';$('#logoutBtn').style.display=active?'block':'none';let links=!active?[]:isAdmin()?[['home','◫  Tổng quan QA'],['attempts','▤  Kết quả & chấm bài'],['staff','♙  Nhân viên'],['bank','▦  Ngân hàng câu hỏi'],['examsets','▣  Bộ đề theo tháng'],['setup','⚙  Cài đặt']]:[['home','◫  Trang chủ'],['exam','✎  Bài kiểm tra'],['history','▤  Kết quả của tôi'],['setup','⚙  Cài đặt']];$('#nav').innerHTML=links.map(([p,l])=>`<button onclick="setPage('${p}')" class="${state.page===p?'active':''}">${l}</button>`).join('');if(!active){$('#pageTitle').textContent='Đăng nhập';$('#view').innerHTML=renderAuth();return}const names={home:isAdmin()?'Dashboard QA':'Trang chủ học viên',exam:'Bài kiểm tra 50 câu',history:'Kết quả của tôi',attempts:'Kết quả và chấm tự luận',staff:'Quản lý nhân viên',bank:'Ngân hàng câu hỏi',examsets:'Quản lý bộ đề theo tháng',setup:'Cài đặt kết nối'};$('#pageTitle').textContent=names[state.page]||names.home;const el=$('#view');el.innerHTML=({home:isAdmin()?renderDashboard:renderStudent,exam:renderExam,history:renderHistory,attempts:renderAttempts,staff:renderStaff,bank:renderBank,examsets:renderExamSets,setup:renderSetup}[state.page]||renderStudent)();}
@@ -84,8 +85,36 @@ async function addCloudStaff(){const name=prompt('Họ và tên nhân viên:'),c
 function addDemoStaff(){let name=prompt('Tên nhân viên:'),code=prompt('Mã nhân viên:');if(!name||!code)return;state.profiles.push({id:'demo-'+code,name,employee_code:code,role:'employee',active:true});saveLocal();render()}
 async function toggleStaff(id){let p=state.profiles.find(x=>x.id===id);if(!p||!confirm(`${p.active?'Khóa':'Mở khóa'} tài khoản ${p.name}?`))return;try{if(state.client){const {error}=await state.client.from('profiles').update({active:!p.active}).eq('id',id);if(error)throw error;await refreshCloud()}else{p.active=!p.active;saveLocal()}render()}catch(e){notice(e.message)}}
 let bankOpenQuestionId=null,bankEditingQuestionId=null,bankNewQuestion=null;
+async function loadArchiveFlags(){
+ if(!state.client||!isAdmin())return;
+ const [a,b]=await Promise.all([state.client.from('qa_archived_questions').select('question_id'),state.client.from('qa_archived_exam_sets').select('set_id')]);
+ if(a.error||b.error){archiveDbReady=false;archivedQ=new Set();archivedE=new Set();return}
+ archiveDbReady=true;archivedQ=new Set(a.data.map(x=>String(x.question_id)));archivedE=new Set(b.data.map(x=>String(x.set_id)));
+}
+async function archiveToggle(type,id,hide){
+ if(!isAdmin())return notice('Chỉ QA được lưu trữ.');
+ if(state.client&&!archiveDbReady)return notice('Cần kích hoạt qa_safe_archive.sql trên Supabase trước.');
+ if(!confirm((hide?'Đưa vào lưu trữ: ':'Khôi phục: ')+id+'? Lịch sử 2 lượt thi và các bài đã nộp được giữ nguyên.'))return;
+ try{
+  const table=type==='q'?'qa_archived_questions':'qa_archived_exam_sets',key=type==='q'?'question_id':'set_id';
+  if(state.client){
+   const req=hide?state.client.from(table).upsert({[key]:String(id)}):state.client.from(table).delete().eq(key,String(id));
+   const {error}=await req;if(error)throw error;await loadArchiveFlags();
+  }else{
+   const set=type==='q'?archivedQ:archivedE;
+   if(hide)set.add(String(id));else set.delete(String(id));
+   store(type==='q'?'archivedQuestions':'archivedSets',[...set]);
+  }
+  state.selectedExamIds=[];bankOpenQuestionId=null;bankEditingQuestionId=null;render();
+  notice(hide?'Đã lưu trữ. Không ảnh hưởng kết quả thi.':'Đã khôi phục.');
+ }catch(e){notice('Lưu trữ thất bại: '+(e.message||e))}
+}
+function archiveQuestion(id){return archiveToggle('q',id,true)}
+function restoreQuestion(id){return archiveToggle('q',id,false)}
+function archiveExamSet(id){return archiveToggle('e',id,true)}
+function restoreExamSet(id){return archiveToggle('e',id,false)}
 function renderBank(){
- return `<div class="panel"><div class="flex wrap"><h2 id="bankCount">Ngân hàng câu hỏi (${state.qs.length})</h2><div class="toolbar"><input id="bankSearch" type="search" placeholder="Tìm mã hoặc nội dung câu hỏi..." oninput="filterBank()" style="min-width:220px;max-width:310px" aria-label="Tìm câu hỏi"><select id="catFilter" onchange="filterBank()"><option value="">Tất cả nhóm</option>${CATS.map(x=>`<option>${esc(x)}</option>`).join('')}</select><button class="ghost" onclick="exportQuestionBank()">↓ Xuất ngân hàng câu hỏi</button><button class="ghost" onclick="downloadQuestionTemplate()">↓ Tải file mẫu</button><button class="btn" onclick="document.getElementById('questionImportFile').click()">↑ Nhập Excel / CSV</button><input id="questionImportFile" type="file" accept=".xlsx,.xls,.csv,text/csv" hidden onchange="prepareQuestionImport(this.files[0])"><button class="btn" onclick="editQuestion(null)">+ Thêm câu hỏi</button></div></div><p class="muted small">Nhấn <b>Sửa</b> ở ngay dòng câu hỏi để chỉnh sửa rồi lưu. Bốn đáp án có ô riêng. Không cần mở bộ đề hay tạo mã câu mới.</p><div id="importPreview"></div><div id="newBankEditor"></div><div id="bankTable">${bankTable(state.qs)}</div></div>`;
+ return `<div class="panel"><div class="flex wrap"><h2 id="bankCount">Ngân hàng câu hỏi (${state.qs.filter(q=>!archivedQ.has(q.id)).length})</h2><div class="toolbar"><input id="bankSearch" type="search" placeholder="Tìm mã hoặc nội dung câu hỏi..." oninput="filterBank()" style="min-width:220px;max-width:310px" aria-label="Tìm câu hỏi"><select id="catFilter" onchange="filterBank()"><option value="">Tất cả nhóm</option>${CATS.map(x=>`<option>${esc(x)}</option>`).join('')}</select><button class="ghost" onclick="exportQuestionBank()">↓ Xuất ngân hàng câu hỏi</button><button class="ghost" onclick="downloadQuestionTemplate()">↓ Tải file mẫu</button><button class="btn" onclick="document.getElementById('questionImportFile').click()">↑ Nhập Excel / CSV</button><input id="questionImportFile" type="file" accept=".xlsx,.xls,.csv,text/csv" hidden onchange="prepareQuestionImport(this.files[0])"><button class="btn" onclick="editQuestion(null)">+ Thêm câu hỏi</button></div></div><p class="muted small">Nhấn <b>Sửa</b> ở ngay dòng câu hỏi để chỉnh sửa rồi lưu. Bốn đáp án có ô riêng. Không cần mở bộ đề hay tạo mã câu mới.</p><div id="importPreview"></div><div id="newBankEditor"></div><div id="bankTable">${bankTable(state.qs.filter(q=>!archivedQ.has(q.id)))}</div><details style="margin-top:18px"><summary>Câu hỏi đã ẩn (${state.qs.filter(q=>archivedQ.has(q.id)).length})</summary>${state.qs.filter(q=>archivedQ.has(q.id)).map(q=>`<div class="toolbar" style="padding:8px"><span>${esc(q.id)}: ${esc(q.question)}</span><button class="ghost" onclick="restoreQuestion(decodeURIComponent('${encodeURIComponent(q.id)}'))">Khôi phục</button></div>`).join('')}</details>${state.client&&!archiveDbReady?'<p class="muted small">Chưa kích hoạt lưu trữ trên Supabase. Cần chạy file qa_safe_archive.sql một lần.</p>':''}</div>`;
 }
 function bankTable(qs){
  return `<div class="scroll"><table><thead><tr><th>Mã</th><th>Nhóm</th><th>Loại</th><th>Nội dung</th><th>Thao tác</th></tr></thead><tbody>${qs.map(q=>{
@@ -97,7 +126,7 @@ function bankTable(qs){
 function bankQuestionDetail(q){
  const code=encodeURIComponent(String(q.id)).replace(/'/g,'%27');
  const answers=q.type==='mcq'?`<div style="display:grid;gap:8px;margin:12px 0">${(q.options||[]).map((a,i)=>`<div style="padding:9px 12px;border-radius:8px;white-space:normal;background:${Number(q.correct)===i?'#e6f5ea':'#fff'};border:1px solid ${Number(q.correct)===i?'#83c69a':'#edd9e2'}"><b>${'ABCD'[i]||i}.</b> ${esc(a)} ${Number(q.correct)===i?'<b style="color:#267a44">✓ Đáp án đúng</b>':''}</div>`).join('')}</div><p><b>Giải thích:</b> ${esc(q.explanation||'Chưa có')}</p>`:`<p><b>Hướng dẫn chấm tự luận:</b> ${esc(q.guide||'Chưa có')}</p>`;
- return `<div style="white-space:normal"><p style="font-size:16px"><b>${esc(q.id)} — ${esc(q.question)}</b></p>${answers}<div class="toolbar"><button class="btn" onclick="editQuestion(decodeURIComponent('${code}'))">✎ Sửa tại đây</button><button class="ghost danger" onclick="deleteQuestion(decodeURIComponent('${code}'))">🗑 Xóa câu hỏi</button><button class="ghost" onclick="toggleBankQuestion(decodeURIComponent('${code}'))">Đóng</button></div></div>`;
+ return `<div style="white-space:normal"><p style="font-size:16px"><b>${esc(q.id)} — ${esc(q.question)}</b></p>${answers}<div class="toolbar"><button class="btn" onclick="editQuestion(decodeURIComponent('${code}'))">✎ Sửa tại đây</button><button class="ghost danger" onclick="archiveQuestion(decodeURIComponent('${code}'))">Ẩn khỏi đề mới</button><button class="ghost" onclick="toggleBankQuestion(decodeURIComponent('${code}'))">Đóng</button></div></div>`;
 }
 function questionIsReferenced(id){
  const sets=(state.examSets||[]).filter(s=>{
@@ -156,7 +185,7 @@ function filterBank(){
  const filter=document.querySelector('#catFilter');
  const v=filter?filter.value:'';
  const key=(document.querySelector('#bankSearch')?.value||'').trim().toLocaleLowerCase('vi-VN');
- const qs=state.qs.filter(q=>(!v||q.category===v)&&(!key||[q.id,q.question,q.category].some(s=>String(s||'').toLocaleLowerCase('vi-VN').includes(key))));
+ const qs=state.qs.filter(q=>!archivedQ.has(q.id)&&(!v||q.category===v)&&(!key||[q.id,q.question,q.category].some(s=>String(s||'').toLocaleLowerCase('vi-VN').includes(key))));
  const table=document.querySelector('#bankTable');if(table)table.innerHTML=bankTable(qs);
  const add=document.querySelector('#newBankEditor');
  if(add)add.innerHTML=bankNewQuestion?bankQuestionForm(bankNewQuestion,false):'';
@@ -360,7 +389,8 @@ function monthlyComparison(){let months=availableMonths();if(!months.length)retu
 function nextMonth(){let d=new Date();return new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1)).toISOString().slice(0,7)}
 function renderExamSets(){
  if(!isAdmin())return '<p>Chỉ QA có quyền quản lý bộ đề.</p>';
- const sets=state.examSets||[];
+ const sets=(state.examSets||[]).filter(x=>!archivedE.has(String(x.id)));
+ const archivedSets=(state.examSets||[]).filter(x=>archivedE.has(String(x.id)));
  const chosen=state.selectedExamIds.length?state.selectedExamIds:latestQuestionSelection();
  const published=sets.filter(s=>s.status==='published');
  return `<div class="panel">
@@ -375,12 +405,12 @@ function renderExamSets(){
  <details id="examAdvanced"><summary style="cursor:pointer;font-weight:700;padding:12px 0">Tùy chọn nâng cao: chọn câu / lưu bản nháp</summary>
  <div class="toolbar" style="margin:14px 0"><button class="ghost" onclick="selectInitialExamSet()">Chọn tự động 45 trắc nghiệm + 5 tự luận</button><button class="btn" onclick="saveExamPlan()">Lưu bộ đề nháp</button></div>
  <div class="notice">Đã chọn: <b id="selectedSummary">${chosen.length}</b> câu. Mỗi bộ đề cần đúng 45 trắc nghiệm + 5 tự luận.</div>
- <div class="exam-question-list">${state.qs.map(q=>`<label class="exam-q"><input type="checkbox" class="exam-choice" value="${esc(q.id)}" ${chosen.includes(q.id)?'checked':''} onchange="setExamChoices()"><span><b>${esc(q.id)}</b> · ${q.type==='mcq'?'Trắc nghiệm':'Tự luận'} · ${esc(q.category)}<br>${esc(q.question)}</span></label>`).join('')}</div>
+ <div class="exam-question-list">${state.qs.filter(q=>!archivedQ.has(q.id)).map(q=>`<label class="exam-q"><input type="checkbox" class="exam-choice" value="${esc(q.id)}" ${chosen.includes(q.id)?'checked':''} onchange="setExamChoices()"><span><b>${esc(q.id)}</b> · ${q.type==='mcq'?'Trắc nghiệm':'Tự luận'} · ${esc(q.category)}<br>${esc(q.question)}</span></label>`).join('')}</div>
  </details>
  </div>
  <div class="panel"><h2>Các bộ đề đã lưu</h2>
  ${published.length?'<p class="muted small">Bộ đề đã công bố được giữ nguyên để bảo toàn các lượt thi cũ.</p>':''}
- <div class="scroll"><table><tr><th>Tháng</th><th>Tên</th><th>Số câu</th><th>Trạng thái</th><th>Thao tác</th></tr>${sets.map(x=>`<tr><td>${esc(String(x.exam_month).slice(0,7))}</td><td>${esc(x.title)}</td><td>${Array.isArray(x.question_ids)?x.question_ids.length:'—'}</td><td><span class="tag ${x.status==='published'?'green':'orange'}">${x.status==='published'?'Đã công bố':'Bản nháp'}</span></td><td>${x.status==='draft'?`<button class="ghost" onclick="loadExamPlan('${x.id}')">Chỉnh bản nháp</button> <button class="btn" onclick="publishExamPlan('${x.id}')">Công bố</button> <button class="ghost danger" onclick="deleteExamPlan('${x.id}')">Xóa</button>`:`<button class="ghost danger" onclick="deleteExamPlan('${x.id}')">Xóa bộ đề</button>`}</td></tr>`).join('')}</table></div></div>`;
+ <div class="scroll"><table><tr><th>Tháng</th><th>Tên</th><th>Số câu</th><th>Trạng thái</th><th>Thao tác</th></tr>${sets.map(x=>`<tr><td>${esc(String(x.exam_month).slice(0,7))}</td><td>${esc(x.title)}</td><td>${Array.isArray(x.question_ids)?x.question_ids.length:'—'}</td><td><span class="tag ${x.status==='published'?'green':'orange'}">${x.status==='published'?'Đã công bố':'Bản nháp'}</span></td><td>${x.status==='draft'?`<button class="ghost" onclick="loadExamPlan('${x.id}')">Chỉnh bản nháp</button> <button class="btn" onclick="publishExamPlan('${x.id}')">Công bố</button> <button class="ghost danger" onclick="archiveExamSet('${x.id}')">Lưu trữ</button>`:`<button class="ghost danger" onclick="archiveExamSet('${x.id}')">Lưu trữ</button>`}</td></tr>`).join('')}</table></div><details style="margin-top:16px"><summary>Bộ đề đã lưu trữ (${archivedSets.length})</summary>${archivedSets.map(x=>`<div class="toolbar" style="padding:8px"><span>${esc(String(x.exam_month).slice(0,7))} — ${esc(x.title)}</span><button class="ghost" onclick="restoreExamSet('${x.id}')">Khôi phục</button></div>`).join('')}</details></div>`;
 }
 async function deleteExamPlan(id){
  if(!isAdmin())return notice('Chỉ QA được xóa bộ đề.');
@@ -411,7 +441,7 @@ async function deleteExamPlan(id){
 }
 function latestQuestionSelection(){
  const latest=new Map();
- for(const q of state.qs){
+ for(const q of state.qs.filter(q=>!archivedQ.has(q.id))){
   const base=String(q.id).replace(/-V\d+$/i,'');
   const ver=Number(String(q.id).match(/-V(\d+)$/i)?.[1]||1);
   if(!latest.has(base)||ver>latest.get(base).ver)latest.set(base,{q,ver});
