@@ -210,43 +210,40 @@ async function nextQuestionVersionId(originalId){
 }
 async function saveQuestion(id,exists){
  if(!isAdmin())return notice('Chỉ QA được lưu câu hỏi');
- const type=$('#qtype').value,options=$('#qoptions').value.split('\n').map(s=>s.trim()),question=$('#qtext').value.trim();
+ const saveButton=document.querySelector('#questionEditor .btn');
+ if(saveButton?.disabled)return;
+ const type=$('#qtype').value;
+ const options=$('#qoptions').value.split('\n').map(s=>s.trim());
+ const question=$('#qtext').value.trim();
  if(!question||(type==='mcq'&&(options.length!==4||options.some(o=>!o))))return notice('Điền câu hỏi và đủ 4 đáp án');
  const q={id,category:$('#qcat').value,type,question,options:type==='mcq'?options:null,correct:type==='mcq'?Number($('#qcorrect').value):null,explanation:type==='mcq'?$('#qguide').value:null,guide:type==='essay'?$('#qguide').value:null,points:2};
  try{
-  let newId=null;
+  if(saveButton){saveButton.disabled=true;saveButton.textContent='Đang lưu...'}
   if(state.client){
-   // Avoid modifying published question IDs: the original must stay stable for historic exams.
-   let mustVersion=!!exists&&isQuestionInPublishedSet(id);
-   if(!mustVersion){
-    const {error}=await state.client.from('questions').upsert({...q,sort_order:exists?(state.qs.findIndex(x=>x.id===id)+1):state.qs.length+1});
-    if(error){
-     if(exists&&isPublishedQuestionError(error))mustVersion=true;
-     else throw error;
+   const sort=exists?state.qs.findIndex(x=>x.id===id)+1:state.qs.length+1;
+   const {error}=await state.client.from('questions').upsert({...q,sort_order:sort});
+   if(error){
+    if(isPublishedQuestionError(error)){
+     throw new Error('Supabase vẫn khóa câu hỏi cũ. QA chỉ cần chạy bản SQL mở khóa chỉnh sửa một lần; nội dung bạn nhập vẫn còn trên màn hình để lưu lại.');
     }
-   }
-   if(mustVersion){
-    for(let attempt=0;attempt<5;attempt++){
-     const candidate=await nextQuestionVersionId(id);
-     const {error}=await state.client.from('questions').insert({...q,id:candidate,sort_order:state.qs.length+attempt+1});
-     if(!error){newId=candidate;break}
-     // Another QA may have created this version between the check and insert.
-     if(error.code==='23505'){state.qs.push({id:candidate});continue}
-     throw error;
-    }
-    if(!newId)throw Error('Không tạo được mã phiên bản mới. Vui lòng thử lại.');
+    throw error;
    }
    await refreshCloud();
   }else{
-   if(exists)state.qs[state.qs.findIndex(x=>x.id===id)]=q;
-   else state.qs.push(q);
+   if(exists){
+    const idx=state.qs.findIndex(x=>x.id===id);
+    if(idx<0)throw Error('Không tìm thấy câu hỏi');
+    state.qs[idx]=q;
+   }else state.qs.push(q);
    saveLocal();
   }
-  const displayedId=newId||id;
-  bankOpenQuestionId=displayedId;bankEditingQuestionId=null;bankNewQuestion=null;
+  bankOpenQuestionId=id;bankEditingQuestionId=null;bankNewQuestion=null;
   render();
-  notice(newId?'Đã lưu thành '+newId+'; câu '+id+' được giữ nguyên cho bộ đề cũ.':'Đã lưu câu hỏi');
- }catch(e){notice(e.message||String(e))}
+  notice('Đã lưu trực tiếp câu '+id+' — không tạo mã phiên bản mới.');
+ }catch(e){
+  notice('Chưa lưu được: '+(e.message||e));
+  if(saveButton){saveButton.disabled=false;saveButton.textContent='Lưu câu hỏi'}
+ }
 }
 function renderSetup(){let cfg=load('supabase',{})||{};return `<div class="panel"><h2>Cơ sở dữ liệu tập trung</h2><p class="small">Để đồng bộ bài thi và kết quả giữa nhiều thiết bị, triển khai dự án Supabase, chạy file <b>schema.sql</b>, tạo tài khoản QA và cấp quyền admin theo README. Chỉ nhập <b>Publishable / anon key</b>; tuyệt đối không nhập service_role key.</p><div class="notice ${state.mode==='demo'?'':' '}" >${state.mode==='demo'?'Hiện đang ở chế độ demo ngoại tuyến. Dữ liệu trên máy không tự chuyển lên cloud.':'Đã bật kết nối cloud. Kết quả được lưu trong dự án Supabase của bạn.'}</div><label>Supabase project URL</label><input id="dbUrl" placeholder="https://xxxx.supabase.co" value="${esc(cfg.url||'')}"><label>Supabase anon / publishable key</label><input id="dbKey" placeholder="eyJ... hoặc sb_publishable_..." value="${esc(cfg.key||'')}"><div class="toolbar" style="margin-top:20px"><button class="btn" onclick="saveConfig()">Lưu & kết nối</button><button class="ghost" onclick="resetConfig()">Chuyển về demo</button></div></div><div class="panel"><h2>Quy định chấm điểm</h2><p>45 câu trắc nghiệm × 2 điểm = <b>90 điểm</b>, 5 câu tự luận × 2 điểm = <b>10 điểm</b>. Đạt khi tổng điểm <b>từ 80/100</b> sau khi QA chấm tự luận.</p><p class="muted small">Phiên bản này hỗ trợ một bộ đề cố định 50 câu. Khi chỉnh sửa ngân hàng, bài đã nộp vẫn lưu bản chụp câu hỏi tại thời điểm thi. Hãy rà soát và phê duyệt đáp án nội bộ trước khi sử dụng chính thức.</p></div>`}
 function openConfig(){state.user={id:'temp',name:'Thiết lập',role:'employee'};setPage('setup')}
