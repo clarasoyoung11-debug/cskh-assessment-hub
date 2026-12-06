@@ -83,12 +83,63 @@ function renderStaff(){return `<div class="panel"><div class="flex wrap"><h2>Nh�
 async function addCloudStaff(){const name=prompt('Họ và tên nhân viên:'),code=prompt('Mã nhân viên:');if(!name||!code)return;try{let {error}=await state.client.rpc('qa_add_employee',{p_name:name,p_employee_code:code});if(error)throw error;await refreshCloud();notice('Đã thêm nhân viên');render()}catch(e){notice('Không thêm được: '+e.message)}}
 function addDemoStaff(){let name=prompt('Tên nhân viên:'),code=prompt('Mã nhân viên:');if(!name||!code)return;state.profiles.push({id:'demo-'+code,name,employee_code:code,role:'employee',active:true});saveLocal();render()}
 async function toggleStaff(id){let p=state.profiles.find(x=>x.id===id);if(!p||!confirm(`${p.active?'Khóa':'Mở khóa'} tài khoản ${p.name}?`))return;try{if(state.client){const {error}=await state.client.from('profiles').update({active:!p.active}).eq('id',id);if(error)throw error;await refreshCloud()}else{p.active=!p.active;saveLocal()}render()}catch(e){notice(e.message)}}
-function renderBank(){return `<div class="panel"><div class="flex wrap"><h2>Ngân hàng câu hỏi (${state.qs.length})</h2><div class="toolbar"><select id="catFilter" onchange="filterBank()"><option value="">Tất cả nhóm</option>${CATS.map(x=>`<option>${esc(x)}</option>`).join('')}</select><button class="ghost" onclick="exportQuestionBank()">↓ Xuất ngân hàng câu hỏi</button><button class="ghost" onclick="downloadQuestionTemplate()">↓ Tải file mẫu</button><button class="btn" onclick="document.getElementById('questionImportFile').click()">↑ Nhập Excel / CSV</button><input id="questionImportFile" type="file" accept=".xlsx,.xls,.csv,text/csv" hidden onchange="prepareQuestionImport(this.files[0])"><button class="btn" onclick="editQuestion(null)">+ Thêm câu hỏi</button></div></div><p class="muted small">Nhập file chỉ dành cho QA. Kiểm tra bản xem trước trước khi xác nhận; câu cùng mã được cập nhật, câu mã mới được thêm. Không tự xóa câu cũ.</p><div id="importPreview"></div><div id="bankTable">${bankTable(state.qs)}</div></div><div id="editor"></div>`}
-function bankTable(qs){return `<div class="scroll"><table><tr><th>Mã</th><th>Nhóm</th><th>Loại</th><th>Nội dung</th><th></th></tr>${qs.map(q=>`<tr><td>${q.id}</td><td>${catCell(q.category)}</td><td>${q.type==='mcq'?'Trắc nghiệm':'Tự luận'}</td><td>${esc(q.question).slice(0,115)}...</td><td><button class="ghost" onclick="editQuestion('${q.id}')">Sửa</button></td></tr>`).join('')}</table></div>`}
-function filterBank(){$('#bankTable').innerHTML=bankTable(state.qs.filter(q=>!$('#catFilter').value||q.category===$('#catFilter').value))}
-function editQuestion(id){let q=state.qs.find(x=>x.id===id)||{id:'Q'+Date.now(),category:CATS[0],type:'mcq',question:'',options:['','','',''],correct:0,points:2,explanation:'',guide:''};$('#editor').innerHTML=`<div class="panel" id="questionEditor"><h2>${id?'Chỉnh sửa':'Thêm'} câu hỏi</h2><div class="formgrid"><div><label>Nhóm nghiệp vụ</label><select id="qcat">${CATS.map(c=>`<option ${q.category===c?'selected':''}>${esc(c)}</option>`).join('')}</select></div><div><label>Loại</label><select id="qtype" onchange="updateEditorType()"><option value="mcq" ${q.type==='mcq'?'selected':''}>Trắc nghiệm</option><option value="essay" ${q.type==='essay'?'selected':''}>Tự luận</option></select></div></div><label>Câu hỏi</label><textarea id="qtext">${esc(q.question)}</textarea><div id="qmcq"><label>4 đáp án (mỗi dòng một đáp án)</label><textarea id="qoptions">${esc((q.options||['','','','']).join('\n'))}</textarea><label>Đáp án đúng</label><select id="qcorrect">${[0,1,2,3].map(i=>`<option value="${i}" ${q.correct===i?'selected':''}>${'ABCD'[i]}</option>`).join('')}</select></div><label>Giải thích / Hướng dẫn chấm</label><textarea id="qguide">${esc(q.type==='mcq'?q.explanation:q.guide)}</textarea><div class="toolbar"><button class="btn" onclick="saveQuestion('${q.id}',${!!id})">Lưu câu hỏi</button><button class="ghost" onclick="$('#editor').innerHTML=''">Hủy</button></div></div>`;updateEditorType();$('#questionEditor').scrollIntoView({behavior:'smooth'})}
+let bankOpenQuestionId=null,bankEditingQuestionId=null,bankNewQuestion=null;
+function renderBank(){
+ return `<div class="panel"><div class="flex wrap"><h2 id="bankCount">Ngân hàng câu hỏi (${state.qs.length})</h2><div class="toolbar"><select id="catFilter" onchange="filterBank()"><option value="">Tất cả nhóm</option>${CATS.map(x=>`<option>${esc(x)}</option>`).join('')}</select><button class="ghost" onclick="exportQuestionBank()">↓ Xuất ngân hàng câu hỏi</button><button class="ghost" onclick="downloadQuestionTemplate()">↓ Tải file mẫu</button><button class="btn" onclick="document.getElementById('questionImportFile').click()">↑ Nhập Excel / CSV</button><input id="questionImportFile" type="file" accept=".xlsx,.xls,.csv,text/csv" hidden onchange="prepareQuestionImport(this.files[0])"><button class="btn" onclick="editQuestion(null)">+ Thêm câu hỏi</button></div></div><p class="muted small">Nhấn <b>Xem</b> để đọc toàn bộ câu hỏi, các đáp án và lời giải. Nhấn <b>Sửa tại đây</b> để chỉnh ngay bên dưới câu đang xem, không cần cuộn xuống cuối trang.</p><div id="importPreview"></div><div id="newBankEditor"></div><div id="bankTable">${bankTable(state.qs)}</div></div>`;
+}
+function bankTable(qs){
+ return `<div class="scroll"><table><thead><tr><th>Mã</th><th>Nhóm</th><th>Loại</th><th>Nội dung</th><th>Thao tác</th></tr></thead><tbody>${qs.map(q=>{
+  const code=encodeURIComponent(String(q.id)).replace(/'/g,'%27');
+  const open=bankOpenQuestionId===q.id;
+  return `<tr><td>${esc(q.id)}</td><td>${catCell(q.category)}</td><td>${q.type==='mcq'?'Trắc nghiệm':'Tự luận'}</td><td style="max-width:540px;white-space:normal"><button class="ghost" style="text-align:left;white-space:normal" onclick="toggleBankQuestion(decodeURIComponent('${code}'))">${esc(q.question)}</button></td><td><button class="ghost" onclick="toggleBankQuestion(decodeURIComponent('${code}'))">${open?'Thu gọn':'Xem'}</button></td></tr>${open?`<tr><td colspan="5"><div style="padding:14px 10px;border-left:4px solid #e990ae;background:#fff8fb;border-radius:9px"><div id="inlineBankContent">${bankEditingQuestionId===q.id?bankQuestionForm(q,true):bankQuestionDetail(q)}</div></div></td></tr>`:''}`;
+ }).join('')}</tbody></table></div>`;
+}
+function bankQuestionDetail(q){
+ const code=encodeURIComponent(String(q.id)).replace(/'/g,'%27');
+ const answers=q.type==='mcq'?`<div style="display:grid;gap:8px;margin:12px 0">${(q.options||[]).map((a,i)=>`<div style="padding:9px 12px;border-radius:8px;white-space:normal;background:${Number(q.correct)===i?'#e6f5ea':'#fff'};border:1px solid ${Number(q.correct)===i?'#83c69a':'#edd9e2'}"><b>${'ABCD'[i]||i}.</b> ${esc(a)} ${Number(q.correct)===i?'<b style="color:#267a44">✓ Đáp án đúng</b>':''}</div>`).join('')}</div><p><b>Giải thích:</b> ${esc(q.explanation||'Chưa có')}</p>`:`<p><b>Hướng dẫn chấm tự luận:</b> ${esc(q.guide||'Chưa có')}</p>`;
+ return `<div style="white-space:normal"><p style="font-size:16px"><b>${esc(q.id)} — ${esc(q.question)}</b></p>${answers}<div class="toolbar"><button class="btn" onclick="editQuestion(decodeURIComponent('${code}'))">✎ Sửa tại đây</button><button class="ghost" onclick="toggleBankQuestion(decodeURIComponent('${code}'))">Đóng</button></div></div>`;
+}
+function bankQuestionForm(q,exists){
+ const code=encodeURIComponent(String(q.id)).replace(/'/g,'%27');
+ return `<div class="panel" id="questionEditor" style="margin:0"><h3>${exists?'Chỉnh sửa':'Thêm'} câu hỏi ${esc(q.id)}</h3><div class="formgrid"><div><label>Nhóm nghiệp vụ</label><select id="qcat">${CATS.map(c=>`<option ${q.category===c?'selected':''}>${esc(c)}</option>`).join('')}</select></div><div><label>Loại</label><select id="qtype" onchange="updateEditorType()"><option value="mcq" ${q.type==='mcq'?'selected':''}>Trắc nghiệm</option><option value="essay" ${q.type==='essay'?'selected':''}>Tự luận</option></select></div></div><label>Câu hỏi</label><textarea id="qtext">${esc(q.question)}</textarea><div id="qmcq"><label>4 đáp án (mỗi dòng một đáp án)</label><textarea id="qoptions">${esc((q.options||['','','','']).join('\n'))}</textarea><label>Đáp án đúng</label><select id="qcorrect">${[0,1,2,3].map(i=>`<option value="${i}" ${Number(q.correct)===i?'selected':''}>${'ABCD'[i]}</option>`).join('')}</select></div><label>Giải thích / Hướng dẫn chấm</label><textarea id="qguide">${esc(q.type==='mcq'?(q.explanation||''):(q.guide||''))}</textarea><div class="toolbar"><button class="btn" onclick="saveQuestion(decodeURIComponent('${code}'),${exists})">Lưu câu hỏi</button><button class="ghost" onclick="cancelBankEdit()">Hủy</button></div></div>`;
+}
+function toggleBankQuestion(id){
+ bankOpenQuestionId=bankOpenQuestionId===id?null:id;
+ bankEditingQuestionId=null;
+ bankNewQuestion=null;
+ const add=document.querySelector('#newBankEditor');if(add)add.innerHTML='';
+ filterBank();
+}
+function filterBank(){
+ const filter=document.querySelector('#catFilter');
+ const v=filter?filter.value:'';
+ const qs=state.qs.filter(q=>!v||q.category===v);
+ const table=document.querySelector('#bankTable');if(table)table.innerHTML=bankTable(qs);
+ const add=document.querySelector('#newBankEditor');
+ if(add)add.innerHTML=bankNewQuestion?bankQuestionForm(bankNewQuestion,false):'';
+ if(document.querySelector('#qtype'))updateEditorType();
+}
+function editQuestion(id){
+ if(!isAdmin())return notice('Chỉ QA được chỉnh sửa ngân hàng câu hỏi');
+ if(id===null){
+  bankNewQuestion={id:'Q'+Date.now(),category:CATS[0],type:'mcq',question:'',options:['','','',''],correct:0,points:2,explanation:'',guide:''};
+  bankEditingQuestionId=null;
+  bankOpenQuestionId=null;
+ }else{
+  if(!state.qs.some(q=>q.id===id))return notice('Không tìm thấy câu hỏi');
+  bankNewQuestion=null;
+  bankOpenQuestionId=id;
+  bankEditingQuestionId=id;
+ }
+ filterBank();
+}
+function cancelBankEdit(){
+ bankEditingQuestionId=null;
+ bankNewQuestion=null;
+ filterBank();
+}
 function updateEditorType(){$('#qmcq').style.display=$('#qtype').value==='mcq'?'block':'none'}
-async function saveQuestion(id,exists){let type=$('#qtype').value,options=$('#qoptions').value.split('\n').map(s=>s.trim()),question=$('#qtext').value.trim();if(!question||(type==='mcq'&&(options.length!==4||options.some(o=>!o))))return notice('Điền câu hỏi và đủ 4 đáp án');let q={id,category:$('#qcat').value,type,question,options:type==='mcq'?options:null,correct:type==='mcq'?Number($('#qcorrect').value):null,explanation:type==='mcq'?$('#qguide').value:null,guide:type==='essay'?$('#qguide').value:null,points:2};try{if(state.client){let {error}=await state.client.from('questions').upsert({...q,sort_order:exists?(state.qs.findIndex(x=>x.id===id)+1):state.qs.length+1});if(error)throw error;await refreshCloud()}else{if(exists)state.qs[state.qs.findIndex(x=>x.id===id)]=q;else state.qs.push(q);saveLocal()}notice('Đã lưu câu hỏi');render()}catch(e){notice(e.message)}}
+async function saveQuestion(id,exists){let type=$('#qtype').value,options=$('#qoptions').value.split('\n').map(s=>s.trim()),question=$('#qtext').value.trim();if(!question||(type==='mcq'&&(options.length!==4||options.some(o=>!o))))return notice('Điền câu hỏi và đủ 4 đáp án');let q={id,category:$('#qcat').value,type,question,options:type==='mcq'?options:null,correct:type==='mcq'?Number($('#qcorrect').value):null,explanation:type==='mcq'?$('#qguide').value:null,guide:type==='essay'?$('#qguide').value:null,points:2};try{if(state.client){let {error}=await state.client.from('questions').upsert({...q,sort_order:exists?(state.qs.findIndex(x=>x.id===id)+1):state.qs.length+1});if(error)throw error;await refreshCloud()}else{if(exists)state.qs[state.qs.findIndex(x=>x.id===id)]=q;else state.qs.push(q);saveLocal()}bankOpenQuestionId=id;bankEditingQuestionId=null;bankNewQuestion=null;notice('Đã lưu câu hỏi');render()}catch(e){notice(e.message)}}
 function renderSetup(){let cfg=load('supabase',{})||{};return `<div class="panel"><h2>Cơ sở dữ liệu tập trung</h2><p class="small">Để đồng bộ bài thi và kết quả giữa nhiều thiết bị, triển khai dự án Supabase, chạy file <b>schema.sql</b>, tạo tài khoản QA và cấp quyền admin theo README. Chỉ nhập <b>Publishable / anon key</b>; tuyệt đối không nhập service_role key.</p><div class="notice ${state.mode==='demo'?'':' '}" >${state.mode==='demo'?'Hiện đang ở chế độ demo ngoại tuyến. Dữ liệu trên máy không tự chuyển lên cloud.':'Đã bật kết nối cloud. Kết quả được lưu trong dự án Supabase của bạn.'}</div><label>Supabase project URL</label><input id="dbUrl" placeholder="https://xxxx.supabase.co" value="${esc(cfg.url||'')}"><label>Supabase anon / publishable key</label><input id="dbKey" placeholder="eyJ... hoặc sb_publishable_..." value="${esc(cfg.key||'')}"><div class="toolbar" style="margin-top:20px"><button class="btn" onclick="saveConfig()">Lưu & kết nối</button><button class="ghost" onclick="resetConfig()">Chuyển về demo</button></div></div><div class="panel"><h2>Quy định chấm điểm</h2><p>45 câu trắc nghiệm × 2 điểm = <b>90 điểm</b>, 5 câu tự luận × 2 điểm = <b>10 điểm</b>. Đạt khi tổng điểm <b>từ 80/100</b> sau khi QA chấm tự luận.</p><p class="muted small">Phiên bản này hỗ trợ một bộ đề cố định 50 câu. Khi chỉnh sửa ngân hàng, bài đã nộp vẫn lưu bản chụp câu hỏi tại thời điểm thi. Hãy rà soát và phê duyệt đáp án nội bộ trước khi sử dụng chính thức.</p></div>`}
 function openConfig(){state.user={id:'temp',name:'Thiết lập',role:'employee'};setPage('setup')}
 function saveConfig(){let url=$('#dbUrl').value.trim(),key=$('#dbKey').value.trim();if(!/^https:\/\/.+\.supabase\.co$/.test(url)||!key)return notice('Nhập đúng URL Supabase và publishable/anon key');store('supabase',{url,key});location.reload()}
