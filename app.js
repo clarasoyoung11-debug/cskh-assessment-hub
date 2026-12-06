@@ -152,7 +152,7 @@ function isPublishedQuestionError(error){
         (msg.includes('question')&&(msg.includes('published')||msg.includes('immutable')));
 }
 async function nextQuestionVersionId(originalId){
- const base=String(originalId).replace(/-V\\d+$/i,'').slice(0,53);
+ const base=String(originalId).replace(/-V\d+$/i,'').slice(0,53);
  for(let n=2;n<1000;n++){
   const candidate=base+'-V'+n;
   if(state.qs.some(q=>q.id===candidate))continue;
@@ -167,7 +167,7 @@ async function nextQuestionVersionId(originalId){
 }
 async function saveQuestion(id,exists){
  if(!isAdmin())return notice('Chỉ QA được lưu câu hỏi');
- const type=$('#qtype').value,options=$('#qoptions').value.split('\\n').map(s=>s.trim()),question=$('#qtext').value.trim();
+ const type=$('#qtype').value,options=$('#qoptions').value.split('\n').map(s=>s.trim()),question=$('#qtext').value.trim();
  if(!question||(type==='mcq'&&(options.length!==4||options.some(o=>!o))))return notice('Điền câu hỏi và đủ 4 đáp án');
  const q={id,category:$('#qcat').value,type,question,options:type==='mcq'?options:null,correct:type==='mcq'?Number($('#qcorrect').value):null,explanation:type==='mcq'?$('#qguide').value:null,guide:type==='essay'?$('#qguide').value:null,points:2};
  try{
