@@ -97,7 +97,49 @@ function bankTable(qs){
 function bankQuestionDetail(q){
  const code=encodeURIComponent(String(q.id)).replace(/'/g,'%27');
  const answers=q.type==='mcq'?`<div style="display:grid;gap:8px;margin:12px 0">${(q.options||[]).map((a,i)=>`<div style="padding:9px 12px;border-radius:8px;white-space:normal;background:${Number(q.correct)===i?'#e6f5ea':'#fff'};border:1px solid ${Number(q.correct)===i?'#83c69a':'#edd9e2'}"><b>${'ABCD'[i]||i}.</b> ${esc(a)} ${Number(q.correct)===i?'<b style="color:#267a44">✓ Đáp án đúng</b>':''}</div>`).join('')}</div><p><b>Giải thích:</b> ${esc(q.explanation||'Chưa có')}</p>`:`<p><b>Hướng dẫn chấm tự luận:</b> ${esc(q.guide||'Chưa có')}</p>`;
- return `<div style="white-space:normal"><p style="font-size:16px"><b>${esc(q.id)} — ${esc(q.question)}</b></p>${answers}<div class="toolbar"><button class="btn" onclick="editQuestion(decodeURIComponent('${code}'))">✎ Sửa tại đây</button><button class="ghost" onclick="toggleBankQuestion(decodeURIComponent('${code}'))">Đóng</button></div></div>`;
+ return `<div style="white-space:normal"><p style="font-size:16px"><b>${esc(q.id)} — ${esc(q.question)}</b></p>${answers}<div class="toolbar"><button class="btn" onclick="editQuestion(decodeURIComponent('${code}'))">✎ Sửa tại đây</button><button class="ghost danger" onclick="deleteQuestion(decodeURIComponent('${code}'))">🗑 Xóa câu hỏi</button><button class="ghost" onclick="toggleBankQuestion(decodeURIComponent('${code}'))">Đóng</button></div></div>`;
+}
+function questionIsReferenced(id){
+ const sets=(state.examSets||[]).filter(s=>{
+  let ids=s.question_ids;
+  if(typeof ids==='string'){try{ids=JSON.parse(ids)}catch{ids=[]}}
+  return Array.isArray(ids)&&ids.includes(id);
+ });
+ const used=(state.attempts||[]).some(a=>{
+  let snap=a.question_snapshot||[];
+  if(typeof snap==='string'){try{snap=JSON.parse(snap)}catch{snap=[]}}
+  let ids=a.question_ids||[];
+  if(typeof ids==='string'){try{ids=JSON.parse(ids)}catch{ids=[]}}
+  return (Array.isArray(ids)&&ids.includes(id))||(Array.isArray(snap)&&snap.some(q=>q?.id===id||q===id));
+ });
+ return {sets,used};
+}
+async function deleteQuestion(id){
+ if(!isAdmin())return notice('Chỉ QA được xóa câu hỏi.');
+ const q=state.qs.find(x=>x.id===id);
+ if(!q)return notice('Không tìm thấy câu hỏi này.');
+ const refs=questionIsReferenced(id);
+ if(refs.sets.length||refs.used){
+  const why=refs.sets.length?'câu hỏi đang nằm trong bộ đề đã lưu hoặc đã công bố':'câu hỏi đã xuất hiện trong bài thi';
+  return notice('Không thể xóa '+id+' vì '+why+'. Cần giữ nguyên để bảo vệ lịch sử thi.');
+ }
+ if(!confirm('Xóa vĩnh viễn câu '+id+' khỏi ngân hàng?\\n\\n'+q.question+'\\n\\nKhông thể hoàn tác.'))return;
+ try{
+  if(state.client){
+   const {data,error}=await state.client.from('questions').delete().eq('id',id).select('id');
+   if(error)throw error;
+   if(!data?.some(item=>item.id===id))throw Error('Supabase chưa cho phép xóa câu này. Kiểm tra quyền QA hoặc ràng buộc dữ liệu.');
+   await refreshCloud();
+  }else{
+   state.qs=state.qs.filter(x=>x.id!==id);
+   saveLocal();
+  }
+  bankOpenQuestionId=null;bankEditingQuestionId=null;bankNewQuestion=null;
+  render();
+  notice('Đã xóa câu '+id+' khỏi ngân hàng.');
+ }catch(e){
+  notice('Không thể xóa '+id+': '+(e.message||e));
+ }
 }
 function bankQuestionForm(q,exists){
  const code=encodeURIComponent(String(q.id)).replace(/'/g,'%27');
