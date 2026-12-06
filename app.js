@@ -383,7 +383,34 @@ function renderExamSets(){
  </div>
  <div class="panel"><h2>Các bộ đề đã lưu</h2>
  ${published.length?'<p class="muted small">Bộ đề đã công bố được giữ nguyên để bảo toàn các lượt thi cũ.</p>':''}
- <div class="scroll"><table><tr><th>Tháng</th><th>Tên</th><th>Số câu</th><th>Trạng thái</th><th>Thao tác</th></tr>${sets.map(x=>`<tr><td>${esc(String(x.exam_month).slice(0,7))}</td><td>${esc(x.title)}</td><td>${Array.isArray(x.question_ids)?x.question_ids.length:'—'}</td><td><span class="tag ${x.status==='published'?'green':'orange'}">${x.status==='published'?'Đã công bố':'Bản nháp'}</span></td><td>${x.status==='draft'?`<button class="ghost" onclick="loadExamPlan('${x.id}')">Chỉnh bản nháp</button> <button class="btn" onclick="publishExamPlan('${x.id}')">Công bố</button>`:'Đã khóa theo lịch sử'}</td></tr>`).join('')}</table></div></div>`;
+ <div class="scroll"><table><tr><th>Tháng</th><th>Tên</th><th>Số câu</th><th>Trạng thái</th><th>Thao tác</th></tr>${sets.map(x=>`<tr><td>${esc(String(x.exam_month).slice(0,7))}</td><td>${esc(x.title)}</td><td>${Array.isArray(x.question_ids)?x.question_ids.length:'—'}</td><td><span class="tag ${x.status==='published'?'green':'orange'}">${x.status==='published'?'Đã công bố':'Bản nháp'}</span></td><td>${x.status==='draft'?`<button class="ghost" onclick="loadExamPlan('${x.id}')">Chỉnh bản nháp</button> <button class="btn" onclick="publishExamPlan('${x.id}')">Công bố</button> <button class="ghost danger" onclick="deleteExamPlan('${x.id}')">Xóa</button>`:<button class="ghost danger" onclick="deleteExamPlan('${x.id}')">Xóa bộ đề</button>}</td></tr>`).join('')}</table></div></div>`;
+}
+async function deleteExamPlan(id){
+ if(!isAdmin())return notice('Chỉ QA được xóa bộ đề.');
+ const set=state.examSets.find(s=>s.id===id);
+ if(!set)return notice('Không tìm thấy bộ đề.');
+ const month=String(set.exam_month).slice(0,7);
+ const matching=(state.attempts||[]).filter(a=>String(a.exam_month||a.started_at||'').slice(0,7)===month);
+ // Historical attempts may refer to the month and cannot be altered by deleting a set.
+ if(matching.length)return notice('Tháng '+month+' đã có '+matching.length+' lượt thi. Không thể xóa bộ đề để tránh ảnh hưởng lịch sử.');
+ if(!confirm('Xóa bộ đề '+month+' ('+(set.status==='published'?'đã công bố':'bản nháp')+')?\n\nChỉ xóa cấu hình bộ đề, KHÔNG xóa ngân hàng câu hỏi. Không thể hoàn tác.'))return;
+ try{
+  if(state.client){
+   const check=await state.client.from('attempts').select('id',{count:'exact',head:true}).gte('started_at',month+'-01').lt('started_at',(()=>{const d=new Date(month+'-01T00:00:00Z');d.setUTCMonth(d.getUTCMonth()+1);return d.toISOString()})());
+   if(check.error)throw check.error;
+   if(check.count>0)throw Error('Tháng này đã có bài thi. Không được xóa bộ đề cũ.');
+   const deleted=await state.client.from('exam_sets').delete().eq('id',id).select('id');
+   if(deleted.error)throw deleted.error;
+   if(!deleted.data?.some(x=>x.id===id))throw Error('Supabase không cho phép xóa bộ đề này. Cần cập nhật quyền hoặc ràng buộc trong database.');
+   await refreshCloud();
+  }else{
+   state.examSets=state.examSets.filter(s=>s.id!==id);
+   saveLocal();
+  }
+  state.selectedExamIds=[];
+  render();
+  notice('Đã xóa bộ đề '+month+'. Câu hỏi được giữ nguyên.');
+ }catch(e){notice('Chưa xóa được: '+(e.message||e))}
 }
 function latestQuestionSelection(){
  const latest=new Map();
