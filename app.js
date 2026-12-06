@@ -85,7 +85,7 @@ function addDemoStaff(){let name=prompt('Tên nhân viên:'),code=prompt('Mã nh
 async function toggleStaff(id){let p=state.profiles.find(x=>x.id===id);if(!p||!confirm(`${p.active?'Khóa':'Mở khóa'} tài khoản ${p.name}?`))return;try{if(state.client){const {error}=await state.client.from('profiles').update({active:!p.active}).eq('id',id);if(error)throw error;await refreshCloud()}else{p.active=!p.active;saveLocal()}render()}catch(e){notice(e.message)}}
 let bankOpenQuestionId=null,bankEditingQuestionId=null,bankNewQuestion=null;
 function renderBank(){
- return `<div class="panel"><div class="flex wrap"><h2 id="bankCount">Ngân hàng câu hỏi (${state.qs.length})</h2><div class="toolbar"><select id="catFilter" onchange="filterBank()"><option value="">Tất cả nhóm</option>${CATS.map(x=>`<option>${esc(x)}</option>`).join('')}</select><button class="ghost" onclick="exportQuestionBank()">↓ Xuất ngân hàng câu hỏi</button><button class="ghost" onclick="downloadQuestionTemplate()">↓ Tải file mẫu</button><button class="btn" onclick="document.getElementById('questionImportFile').click()">↑ Nhập Excel / CSV</button><input id="questionImportFile" type="file" accept=".xlsx,.xls,.csv,text/csv" hidden onchange="prepareQuestionImport(this.files[0])"><button class="btn" onclick="editQuestion(null)">+ Thêm câu hỏi</button></div></div><p class="muted small">Nhấn <b>Xem</b> để đọc toàn bộ câu hỏi, các đáp án và lời giải. Nhấn <b>Sửa tại đây</b> để chỉnh ngay bên dưới câu đang xem, không cần cuộn xuống cuối trang.</p><div id="importPreview"></div><div id="newBankEditor"></div><div id="bankTable">${bankTable(state.qs)}</div></div>`;
+ return `<div class="panel"><div class="flex wrap"><h2 id="bankCount">Ngân hàng câu hỏi (${state.qs.length})</h2><div class="toolbar"><input id="bankSearch" type="search" placeholder="Tìm mã hoặc nội dung câu hỏi..." oninput="filterBank()" style="min-width:220px;max-width:310px" aria-label="Tìm câu hỏi"><select id="catFilter" onchange="filterBank()"><option value="">Tất cả nhóm</option>${CATS.map(x=>`<option>${esc(x)}</option>`).join('')}</select><button class="ghost" onclick="exportQuestionBank()">↓ Xuất ngân hàng câu hỏi</button><button class="ghost" onclick="downloadQuestionTemplate()">↓ Tải file mẫu</button><button class="btn" onclick="document.getElementById('questionImportFile').click()">↑ Nhập Excel / CSV</button><input id="questionImportFile" type="file" accept=".xlsx,.xls,.csv,text/csv" hidden onchange="prepareQuestionImport(this.files[0])"><button class="btn" onclick="editQuestion(null)">+ Thêm câu hỏi</button></div></div><p class="muted small">Nhấn <b>Xem</b> để đọc toàn bộ câu hỏi, các đáp án và lời giải. Nhấn <b>Sửa tại đây</b> để chỉnh ngay bên dưới câu đang xem, không cần cuộn xuống cuối trang.</p><div id="importPreview"></div><div id="newBankEditor"></div><div id="bankTable">${bankTable(state.qs)}</div></div>`;
 }
 function bankTable(qs){
  return `<div class="scroll"><table><thead><tr><th>Mã</th><th>Nhóm</th><th>Loại</th><th>Nội dung</th><th>Thao tác</th></tr></thead><tbody>${qs.map(q=>{
@@ -113,7 +113,8 @@ function toggleBankQuestion(id){
 function filterBank(){
  const filter=document.querySelector('#catFilter');
  const v=filter?filter.value:'';
- const qs=state.qs.filter(q=>!v||q.category===v);
+ const key=(document.querySelector('#bankSearch')?.value||'').trim().toLocaleLowerCase('vi-VN');
+ const qs=state.qs.filter(q=>(!v||q.category===v)&&(!key||[q.id,q.question,q.category].some(s=>String(s||'').toLocaleLowerCase('vi-VN').includes(key))));
  const table=document.querySelector('#bankTable');if(table)table.innerHTML=bankTable(qs);
  const add=document.querySelector('#newBankEditor');
  if(add)add.innerHTML=bankNewQuestion?bankQuestionForm(bankNewQuestion,false):'';
@@ -318,9 +319,71 @@ function setReportMonth(v){state.reportMonth=v;render()}
 function monthPicker(){return `<label style="margin:0">Kỳ thi <select onchange="setReportMonth(this.value)"><option value="all">Tất cả các tháng</option>${availableMonths().map(m=>`<option value="${m}" ${state.reportMonth===m?'selected':''}>${m}</option>`).join('')}</select></label>`}
 function monthlyComparison(){let months=availableMonths();if(!months.length)return '<p class="muted small">Chưa có bài thi đã nộp. Thống kê sẽ hiển thị sau kỳ đầu tiên.</p>';return `<div class="scroll"><table><tr><th>Tháng</th><th>Bài nộp</th><th>Đã chấm</th><th>Điểm TB</th><th>Tỷ lệ đạt</th></tr>${months.map(m=>{let arr=state.attempts.filter(a=>a.status==='submitted'&&String(a.exam_month||monthKey(a.started_at)).slice(0,7)===m),graded=arr.filter(a=>a.total_score!=null);return `<tr><td>${m}</td><td>${arr.length}</td><td>${graded.length}</td><td>${graded.length?(graded.reduce((s,a)=>s+Number(a.total_score),0)/graded.length).toFixed(1):'—'}</td><td>${graded.length?pct(100*graded.filter(a=>a.total_score>=80).length/graded.length):'—'}</td></tr>`}).join('')}</table></div>`}
 function nextMonth(){let d=new Date();return new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1)).toISOString().slice(0,7)}
-function renderExamSets(){if(!isAdmin())return '<p>Chỉ QA có quyền quản lý bộ đề.</p>';let sets=state.examSets||[];let chosen=state.selectedExamIds.length?state.selectedExamIds:state.qs.map(q=>q.id).slice(0,50);return `<div class="panel"><h2>Bộ đề theo tháng</h2><p class="muted small">Nhập Excel/CSV ở mục Ngân hàng câu hỏi trước, sau đó chọn đúng 45 trắc nghiệm và 5 tự luận tại đây. Chỉ bộ đề đã công bố mới được dùng trong kỳ thi tương ứng. Không sửa câu hỏi sau khi công bố.</p><div class="formgrid"><div><label>Tháng áp dụng</label><input type="month" id="planMonth" value="${nextMonth()}"></div><div><label>Tên bộ đề</label><input id="planName" value="Bài kiểm tra CSKH định kỳ" maxlength="120"></div></div><div class="toolbar" style="margin:14px 0"><button class="ghost" onclick="selectInitialExamSet()">Chọn 45 trắc nghiệm + 5 tự luận đầu tiên</button><button class="btn" onclick="saveExamPlan()">Lưu bộ đề nháp</button></div><div class="notice">Đã chọn: <b id="selectedSummary">${chosen.length}</b> câu. Mỗi bộ đề phải đúng 45 trắc nghiệm + 5 tự luận.</div><div class="exam-question-list">${state.qs.map(q=>`<label class="exam-q"><input type="checkbox" class="exam-choice" value="${esc(q.id)}" ${chosen.includes(q.id)?'checked':''} onchange="setExamChoices()"><span><b>${esc(q.id)}</b> · ${q.type==='mcq'?'Trắc nghiệm':'Tự luận'} · ${esc(q.category)}<br>${esc(q.question)}</span></label>`).join('')}</div></div><div class="panel"><h2>Kỳ thi đã lưu</h2><div class="scroll"><table><tr><th>Tháng</th><th>Tên</th><th>Số câu</th><th>Trạng thái</th><th>Thao tác</th></tr>${sets.map(x=>`<tr><td>${esc(String(x.exam_month).slice(0,7))}</td><td>${esc(x.title)}</td><td>${Array.isArray(x.question_ids)?x.question_ids.length:'—'}</td><td><span class="tag ${x.status==='published'?'green':'orange'}">${x.status==='published'?'Đã công bố':'Bản nháp'}</span></td><td>${x.status==='draft'?`<button class="ghost" onclick="loadExamPlan('${x.id}')">Sửa</button> <button class="btn" onclick="publishExamPlan('${x.id}')">Duyệt & công bố</button>`:'Khóa chỉnh sửa'}</td></tr>`).join('')}</table></div></div>`}
+function renderExamSets(){
+ if(!isAdmin())return '<p>Chỉ QA có quyền quản lý bộ đề.</p>';
+ const sets=state.examSets||[];
+ const chosen=state.selectedExamIds.length?state.selectedExamIds:latestQuestionSelection();
+ const published=sets.filter(s=>s.status==='published');
+ return `<div class="panel">
+ <h2>Quản lý bộ đề · Đơn giản hơn</h2>
+ <p class="muted small"><b>Thi tự do:</b> Nếu hệ thống đang sử dụng chế độ thi tự do, QA không phải công bố bộ đề mỗi tháng. Câu hỏi trong Ngân hàng được quản lý riêng; công bố chỉ dùng khi muốn chốt một bộ đề cố định theo tháng.</p>
+ <div class="formgrid"><div><label>Tháng áp dụng</label><input type="month" id="planMonth" value="${nextMonth()}"></div><div><label>Tên bộ đề</label><input id="planName" value="Bài kiểm tra CSKH định kỳ" maxlength="120"></div></div>
+ <div class="toolbar" style="margin:16px 0">
+ <button class="btn" onclick="quickPublishExamPlan()">✓ Tạo & công bố bộ đề (1 bước)</button>
+ <button class="ghost" onclick="setPage('bank')">Quản lý câu hỏi</button>
+ </div>
+ <p class="muted small">Tạo nhanh sử dụng 45 câu trắc nghiệm và 5 câu tự luận, ưu tiên phiên bản mới nhất. Bạn được xem số lượng trước khi xác nhận. Nếu cần tự chọn từng câu, mở phần nâng cao bên dưới.</p>
+ <details id="examAdvanced"><summary style="cursor:pointer;font-weight:700;padding:12px 0">Tùy chọn nâng cao: chọn câu / lưu bản nháp</summary>
+ <div class="toolbar" style="margin:14px 0"><button class="ghost" onclick="selectInitialExamSet()">Chọn tự động 45 trắc nghiệm + 5 tự luận</button><button class="btn" onclick="saveExamPlan()">Lưu bộ đề nháp</button></div>
+ <div class="notice">Đã chọn: <b id="selectedSummary">${chosen.length}</b> câu. Mỗi bộ đề cần đúng 45 trắc nghiệm + 5 tự luận.</div>
+ <div class="exam-question-list">${state.qs.map(q=>`<label class="exam-q"><input type="checkbox" class="exam-choice" value="${esc(q.id)}" ${chosen.includes(q.id)?'checked':''} onchange="setExamChoices()"><span><b>${esc(q.id)}</b> · ${q.type==='mcq'?'Trắc nghiệm':'Tự luận'} · ${esc(q.category)}<br>${esc(q.question)}</span></label>`).join('')}</div>
+ </details>
+ </div>
+ <div class="panel"><h2>Các bộ đề đã lưu</h2>
+ ${published.length?'<p class="muted small">Bộ đề đã công bố được giữ nguyên để bảo toàn các lượt thi cũ.</p>':''}
+ <div class="scroll"><table><tr><th>Tháng</th><th>Tên</th><th>Số câu</th><th>Trạng thái</th><th>Thao tác</th></tr>${sets.map(x=>`<tr><td>${esc(String(x.exam_month).slice(0,7))}</td><td>${esc(x.title)}</td><td>${Array.isArray(x.question_ids)?x.question_ids.length:'—'}</td><td><span class="tag ${x.status==='published'?'green':'orange'}">${x.status==='published'?'Đã công bố':'Bản nháp'}</span></td><td>${x.status==='draft'?`<button class="ghost" onclick="loadExamPlan('${x.id}')">Chỉnh bản nháp</button> <button class="btn" onclick="publishExamPlan('${x.id}')">Công bố</button>`:'Đã khóa theo lịch sử'}</td></tr>`).join('')}</table></div></div>`;
+}
+function latestQuestionSelection(){
+ const latest=new Map();
+ for(const q of state.qs){
+  const base=String(q.id).replace(/-V\d+$/i,'');
+  const ver=Number(String(q.id).match(/-V(\d+)$/i)?.[1]||1);
+  if(!latest.has(base)||ver>latest.get(base).ver)latest.set(base,{q,ver});
+ }
+ const all=[...latest.values()].map(x=>x.q);
+ return [...all.filter(q=>q.type==='mcq').slice(0,45),...all.filter(q=>q.type==='essay').slice(0,5)].map(q=>q.id);
+}
+async function quickPublishExamPlan(){
+ if(!isAdmin())return notice('Chỉ QA được công bố');
+ const month=$('#planMonth')?.value,title=$('#planName')?.value.trim();
+ if(!/^\d{4}-\d{2}$/.test(month)||!title)return notice('Nhập tháng và tên bộ đề');
+ const exists=state.examSets.find(x=>String(x.exam_month).slice(0,7)===month);
+ if(exists?.status==='published')return notice('Tháng này đã có bộ đề công bố. Bộ đề cũ được giữ để bảo vệ kết quả thi.');
+ const manual=state.selectedExamIds.length===50?state.selectedExamIds:[];
+ const valid=ids=>ids.length===50&&new Set(ids).size===50&&ids.every(id=>state.qs.some(q=>q.id===id))&&ids.filter(id=>state.qs.find(q=>q.id===id)?.type==='mcq').length===45&&ids.filter(id=>state.qs.find(q=>q.id===id)?.type==='essay').length===5;
+ const ids=valid(manual)?manual:latestQuestionSelection();
+ if(!valid(ids))return notice('Cần ít nhất 45 câu trắc nghiệm và 5 câu tự luận hợp lệ trong ngân hàng.');
+ if(!confirm('Công bố bộ đề '+month+' với 45 câu trắc nghiệm và 5 câu tự luận? Sau khi công bố, bộ đề được khóa để giữ lịch sử.'))return;
+ try{
+  if(state.client){
+   const payload={exam_month:month+'-01',title,question_ids:ids,status:'draft'};
+   const saved=await state.client.from('exam_sets').upsert(exists?{...payload,id:exists.id}:payload,{onConflict:'exam_month'}).select('id').single();
+   if(saved.error)throw saved.error;
+   const pub=await state.client.rpc('qa_publish_exam_set',{p_set_id:saved.data.id});
+   if(pub.error)throw pub.error;
+   await refreshCloud();
+  }else{
+   state.examSets=state.examSets.filter(x=>String(x.exam_month).slice(0,7)!==month);
+   state.examSets.push({id:exists?.id||ID(),exam_month:month+'-01',title,question_ids:ids,status:'published'});
+   saveLocal();
+  }
+  state.selectedExamIds=[];
+  render();
+  notice('Đã tạo và công bố bộ đề '+month+' thành công.');
+ }catch(e){notice('Không thể công bố: '+(e.message||e))}
+}
 function setExamChoices(){state.selectedExamIds=[...document.querySelectorAll('.exam-choice:checked')].map(x=>x.value);const el=$('#selectedSummary');if(el)el.textContent=state.selectedExamIds.length}
-function selectInitialExamSet(){state.selectedExamIds=[...state.qs.filter(q=>q.type==='mcq').slice(0,45),...state.qs.filter(q=>q.type==='essay').slice(0,5)].map(q=>q.id);render()}
-function loadExamPlan(id){let x=state.examSets.find(a=>a.id===id);if(!x||x.status!=='draft')return;state.selectedExamIds=x.question_ids;render();$('#planMonth').value=String(x.exam_month).slice(0,7);$('#planName').value=x.title}
+function selectInitialExamSet(){state.selectedExamIds=latestQuestionSelection();render();document.querySelector('#examAdvanced')?.setAttribute('open','')}
+function loadExamPlan(id){let x=state.examSets.find(a=>a.id===id);if(!x||x.status!=='draft')return;state.selectedExamIds=x.question_ids;render();$('#planMonth').value=String(x.exam_month).slice(0,7);$('#planName').value=x.title;document.querySelector('#examAdvanced')?.setAttribute('open','')}
 async function saveExamPlan(){if(!isAdmin())return;setExamChoices();const arr=state.selectedExamIds.map(id=>state.qs.find(q=>q.id===id)),month=$('#planMonth').value,title=$('#planName').value.trim();if(!/^\d{4}-\d{2}$/.test(month)||!title)return notice('Nhập tháng và tên kỳ thi');if(arr.includes(undefined)||arr.length!==50||arr.filter(q=>q.type==='mcq').length!==45||arr.filter(q=>q.type==='essay').length!==5)return notice('Bộ đề phải gồm đúng 45 trắc nghiệm và 5 tự luận');let exists=state.examSets.find(x=>String(x.exam_month).slice(0,7)===month);if(exists?.status==='published')return notice('Kỳ thi đã công bố, không thể chỉnh sửa');let payload={exam_month:month+'-01',title,question_ids:state.selectedExamIds,status:'draft'};try{if(state.client){let r=await state.client.from('exam_sets').upsert(exists?{...payload,id:exists.id}:payload,{onConflict:'exam_month'}).select().single();if(r.error)throw r.error;await refreshCloud()}else{state.examSets=state.examSets.filter(x=>String(x.exam_month).slice(0,7)!==month);state.examSets.push({...payload,id:exists?.id||ID()});saveLocal()}notice('Đã lưu bản nháp kỳ thi');render()}catch(e){notice('Không lưu được: '+e.message)}}
 async function publishExamPlan(id){let x=state.examSets.find(e=>e.id===id);if(!x||!confirm(`Công bố bộ đề tháng ${String(x.exam_month).slice(0,7)}? Sau khi công bố không thể chỉnh sửa bộ đề.`))return;try{if(state.client){let r=await state.client.rpc('qa_publish_exam_set',{p_set_id:id});if(r.error)throw r.error;await refreshCloud()}else{x.status='published';saveLocal()}notice('Đã công bố bộ đề');render()}catch(e){notice('Không thể công bố: '+e.message)}}
