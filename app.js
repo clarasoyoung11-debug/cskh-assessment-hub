@@ -405,7 +405,7 @@ function renderExamSets(){
  <details id="examAdvanced"><summary style="cursor:pointer;font-weight:700;padding:12px 0">Tùy chọn nâng cao: chọn câu / lưu bản nháp</summary>
  <div class="toolbar" style="margin:14px 0"><button class="ghost" onclick="selectInitialExamSet()">Chọn tự động 45 trắc nghiệm + 5 tự luận</button><button class="btn" onclick="saveExamPlan()">Lưu bộ đề nháp</button></div>
  <div class="notice">Đã chọn: <b id="selectedSummary">${chosen.length}</b> câu. Mỗi bộ đề cần đúng 45 trắc nghiệm + 5 tự luận.</div>
- <div class="exam-question-list">${state.qs.filter(q=>!archivedQ.has(q.id)).map(q=>`<label class="exam-q"><input type="checkbox" class="exam-choice" value="${esc(q.id)}" ${chosen.includes(q.id)?'checked':''} onchange="setExamChoices()"><span><b>${esc(q.id)}</b> · ${q.type==='mcq'?'Trắc nghiệm':'Tự luận'} · ${esc(q.category)}<br>${esc(q.question)}</span></label>`).join('')}</div>
+ <div class="exam-question-list">${state.qs.filter(q=>!archivedQ.has(q.id)).map(q=>`<div class="exam-q" style="display:block;padding:12px 14px"><div class="flex wrap" style="align-items:flex-start;gap:10px"><label style="display:flex;align-items:flex-start;gap:10px;flex:1;min-width:220px;margin:0;cursor:pointer"><input type="checkbox" class="exam-choice" value="${esc(q.id)}" ${chosen.includes(q.id)?'checked':''} onchange="setExamChoices()" style="width:auto;margin-top:4px"><span style="white-space:normal"><b>${esc(q.id)}</b> · ${q.type==='mcq'?'Trắc nghiệm':'Tự luận'} · ${esc(q.category)}<br>${esc(q.question)}</span></label><button class="ghost" type="button" onclick="toggleExamQuestionDetail(decodeURIComponent('${encodeURIComponent(q.id)}'))">Xem chi tiết</button><button class="ghost" type="button" onclick="editExamQuestion(decodeURIComponent('${encodeURIComponent(q.id)}'))">Sửa tại đây</button></div><div id="examDetail-${esc(q.id)}" class="exam-inline-detail" style="display:none;margin-top:12px"></div></div>`).join('')}</div>
  </details>
  </div>
  <div class="panel"><h2>Các bộ đề đã lưu</h2>
@@ -477,6 +477,68 @@ async function quickPublishExamPlan(){
   render();
   notice('Đã tạo và công bố bộ đề '+month+' thành công.');
  }catch(e){notice('Không thể công bố: '+(e.message||e))}
+}
+function showExamQuestionDetail(id,edit){
+ const q=state.qs.find(x=>x.id===id);
+ const card=document.getElementById('examDetail-'+id);
+ if(!q||!card)return;
+ // Keep the checkbox selection and all exam settings in place.
+ document.querySelectorAll('.exam-inline-detail').forEach(el=>{if(el!==card){el.style.display='none';el.innerHTML=''}});
+ card.style.display='block';
+ if(edit){
+  let html=bankQuestionForm(q,true);
+  html=html.replace('onclick="saveQuestion(', 'onclick="saveExamQuestion(')
+    .replace('onclick="cancelBankEdit()"','onclick="closeExamQuestionDetail('+JSON.stringify(id).replaceAll('"','&quot;')+')"');
+  card.innerHTML=html;
+  updateEditorType();
+ }else{
+  const answers=q.type==='mcq'?'<div style="display:grid;gap:7px;margin:10px 0">'+(q.options||[]).map((o,i)=>'<div style="padding:9px;border-radius:8px;background:'+(Number(q.correct)===i?'#e6f5ea':'#fff')+'"><b>'+('ABCD'[i]||i)+'.</b> '+esc(o)+(Number(q.correct)===i?' <b style="color:#267a44">✓ Đáp án đúng</b>':'')+'</div>').join('')+'</div><p><b>Giải thích:</b> '+esc(q.explanation||'Chưa có')+'</p>':'<p><b>Hướng dẫn chấm:</b> '+esc(q.guide||'Chưa có')+'</p>';
+  card.innerHTML='<div class="panel" style="margin:0"><h3>'+esc(q.id)+' — '+esc(q.question)+'</h3>'+answers+'<div class="toolbar"><button class="btn" type="button" id="editExamNow">Sửa câu hỏi</button><button class="ghost" type="button" id="closeExamNow">Thu gọn</button></div></div>';
+  card.querySelector('#editExamNow').onclick=()=>editExamQuestion(id);
+  card.querySelector('#closeExamNow').onclick=()=>closeExamQuestionDetail(id);
+ }
+}
+function toggleExamQuestionDetail(id){
+ const card=document.getElementById('examDetail-'+id);if(!card)return;
+ if(card.style.display!=='none'){closeExamQuestionDetail(id);return}
+ showExamQuestionDetail(id,false);
+}
+function editExamQuestion(id){showExamQuestionDetail(id,true)}
+function closeExamQuestionDetail(id){
+ const card=document.getElementById('examDetail-'+id);if(card){card.innerHTML='';card.style.display='none'}
+}
+async function saveExamQuestion(id,exists){
+ if(!isAdmin())return notice('Chỉ QA được chỉnh sửa');
+ const editor=document.querySelector('#questionEditor');if(!editor)return;
+ const btn=editor.querySelector('button.btn');if(btn?.disabled)return;
+ const type=$('#qtype').value,question=$('#qtext').value.trim();
+ const options=[0,1,2,3].map(i=>document.querySelector('#qoption'+i)?.value.trim()||'');
+ if(!question||(type==='mcq'&&options.some(x=>!x)))return notice('Cần nội dung câu hỏi và đủ 4 đáp án');
+ const payload={id,category:$('#qcat').value,type,question,options:type==='mcq'?options:null,correct:type==='mcq'?Number($('#qcorrect').value):null,explanation:type==='mcq'?$('#qguide').value:null,guide:type==='essay'?$('#qguide').value:null,points:2};
+ const month=$('#planMonth')?.value,title=$('#planName')?.value,advanced=document.querySelector('#examAdvanced')?.open;
+ const selection=[...document.querySelectorAll('.exam-choice:checked')].map(el=>el.value);
+ try{
+  if(btn){btn.disabled=true;btn.textContent='Đang lưu...'}
+  if(state.client){
+   // Edit the existing question ID. Historical attempts retain their own snapshots.
+   const {error}=await state.client.from('questions').upsert({...payload,sort_order:exists?state.qs.findIndex(x=>x.id===id)+1:state.qs.length+1});
+   if(error)throw error;
+   await refreshCloud();
+  }else{
+   const index=state.qs.findIndex(x=>x.id===id);if(index<0)throw Error('Không tìm thấy câu hỏi');
+   state.qs[index]=payload;saveLocal();
+  }
+  state.selectedExamIds=selection;
+  render();
+  if($('#planMonth'))$('#planMonth').value=month;
+  if($('#planName'))$('#planName').value=title;
+  if(advanced)document.querySelector('#examAdvanced')?.setAttribute('open','');
+  showExamQuestionDetail(id,false);
+  notice('Đã lưu câu '+id+' ngay trong bộ đề.');
+ }catch(e){
+  notice('Chưa lưu được: '+(e.message||e));
+  if(btn){btn.disabled=false;btn.textContent='Lưu câu hỏi'}
+ }
 }
 function setExamChoices(){state.selectedExamIds=[...document.querySelectorAll('.exam-choice:checked')].map(x=>x.value);const el=$('#selectedSummary');if(el)el.textContent=state.selectedExamIds.length}
 function selectInitialExamSet(){state.selectedExamIds=latestQuestionSelection();render();document.querySelector('#examAdvanced')?.setAttribute('open','')}
