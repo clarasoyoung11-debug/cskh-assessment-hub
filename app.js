@@ -441,7 +441,7 @@ function renderExamSets(){
  if(!isAdmin())return '<p>Chỉ QA có quyền quản lý bộ đề.</p>';
  const sets=(state.examSets||[]).filter(x=>!archivedE.has(String(x.id)));
  const archivedSets=(state.examSets||[]).filter(x=>archivedE.has(String(x.id)));
- const chosen=state.selectedExamIds.length?state.selectedExamIds:latestQuestionSelection();
+ const chosen=state.selectedExamIds.length?state.selectedExamIds:(qaQuestionPools.get(nextMonth())?.question_ids||latestQuestionSelection());
  const counts=examPoolCounts(chosen);
  const published=sets.filter(s=>s.status==='published');
  return `<div class="panel">
