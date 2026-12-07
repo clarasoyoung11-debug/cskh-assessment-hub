@@ -473,7 +473,7 @@ async function renameDraftExamMonth(id){
  const from=String(exam.exam_month).slice(0,7);
  const to=prompt('Đổi bộ đề nháp '+from+' sang tháng nào? (YYYY-MM)',from);
  if(to===null)return;
- if(!/^\\d{4}-(0[1-9]|1[0-2])$/.test(to))return notice('Nhập tháng dạng YYYY-MM, ví dụ 2026-12.');
+ if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(to))return notice('Nhập tháng dạng YYYY-MM, ví dụ 2026-12.');
  if(to===from)return;
  if(state.examSets.some(x=>String(x.exam_month).slice(0,7)===to))return notice('Tháng '+to+' đã có bộ đề. Hãy dùng "Chép câu sang tháng khác" để giữ cả hai.');
  if(qaQuestionPools.has(from)||qaQuestionPools.has(to))return notice('Tháng gốc hoặc tháng đích đã có ngân hàng câu hỏi riêng. Dùng "Chép câu sang tháng khác" để không làm mất danh sách đã chọn.');
@@ -501,7 +501,7 @@ async function copyExamQuestionsToMonth(id){
  const from=String(exam.exam_month).slice(0,7);
  const to=prompt('Chép các câu đã chọn từ '+from+' sang tháng nào? (YYYY-MM)','2026-12');
  if(to===null)return;
- if(!/^\\d{4}-(0[1-9]|1[0-2])$/.test(to))return notice('Nhập tháng dạng YYYY-MM.');
+ if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(to))return notice('Nhập tháng dạng YYYY-MM.');
  if(from===to)return notice('Hai tháng đang trùng nhau.');
  if(state.client&&!qaPoolsReady)return notice('Chưa kết nối bảng ngân hàng câu hỏi theo tháng trong Supabase.');
  // Copy the full monthly pool, rather than just the 50 issued exam questions.
@@ -511,7 +511,7 @@ async function copyExamQuestionsToMonth(id){
  const previous=qaQuestionPools.get(to);
  const toIds=Array.isArray(previous?.question_ids)?previous.question_ids:[];
  const merged=[...new Set([...toIds,...fromIds])];
- if(!confirm('Tháng '+from+' có '+fromIds.length+' câu. Tháng '+to+' đã có '+toIds.length+' câu.\\n\\nChép và gộp thành '+merged.length+' mã câu (không xóa câu nào)?\\n\\nBộ đề đã lưu và các lượt thi cũ sẽ KHÔNG thay đổi.'))return;
+ if(!confirm('Tháng '+from+' có '+fromIds.length+' câu. Tháng '+to+' đã có '+toIds.length+' câu.\n\nChép và gộp thành '+merged.length+' mã câu (không xóa câu nào)?\n\nBộ đề đã lưu và các lượt thi cũ sẽ KHÔNG thay đổi.'))return;
  try{
   const title=previous?.title||source?.title||exam.title||'Bài kiểm tra CSKH định kỳ';
   await saveExamQuestionPool(merged,to,title);
