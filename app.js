@@ -2,6 +2,7 @@ const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>
 const store=(k,v)=>localStorage.setItem('cskh_'+k,JSON.stringify(v));const load=(k,d)=>{try{return JSON.parse(localStorage.getItem('cskh_'+k))??d}catch{return d}};
 let state={page:'home',user:null,mode:'demo',client:null,qs:load('questions',window.DEFAULT_QUESTIONS),attempts:load('attempts',[]),profiles:load('profiles',[{id:'demo-1',name:'Nguyễn Minh Anh',employee_code:'CS001',role:'employee',active:true},{id:'demo-2',name:'Trần Thảo Vy',employee_code:'CS002',role:'employee',active:true}]),exam:null,qindex:0,filter:'',detail:null,employeeToken:load('employeeToken',null),examSets:load('examSets',[]),reportMonth:'all',selectedExamIds:[]};
 let archivedQ=new Set(load('archivedQuestions',[])),archivedE=new Set(load('archivedSets',[])),archiveDbReady=false;
+let qaQuestionPools=new Map(),qaPoolsReady=false;
 const CATS=[...new Set(window.DEFAULT_QUESTIONS.map(q=>q.category))];
 const CAT_TRANSLATIONS={
 'Từ chối khoản vay':['Loan Application Rejection','贷款申请被拒'],
@@ -25,7 +26,7 @@ function setPage(p){state.page=p;state.detail=null;render()}
 function initClient(){let cfg=(window.CSKH_PUBLIC_SUPABASE?.key&&!window.CSKH_PUBLIC_SUPABASE.key.includes('PASTE_'))?window.CSKH_PUBLIC_SUPABASE:load('supabase',null);if(cfg?.url&&cfg?.key&&window.supabase){try{state.client=window.supabase.createClient(cfg.url,cfg.key);state.mode='cloud'}catch(e){notice(e.message)}}}
 async function startup(){initClient();if(state.client){const {data}=await state.client.auth.getSession();if(data.session)await loadCloudUser(data.session.user);else if(state.employeeToken){try{const r=await state.client.rpc('employee_history',{p_token:state.employeeToken});if(!r.error){state.user=load('employeeIdentity',null);state.attempts=r.data||[]}else{state.employeeToken=null;store('employeeToken',null)}}catch(e){}}}else state.user=load('demoUser',null);render()}
 async function loadCloudUser(authUser){try{const {data,error}=await state.client.from('profiles').select('*').eq('id',authUser.id).single();if(error)throw error;state.user=data;if(!data.active){await state.client.auth.signOut();state.user=null;notice('Tài khoản đã bị khóa');return}await refreshCloud()}catch(e){notice('Không tải được hồ sơ: '+e.message)}}
-async function refreshCloud(){if(!state.client||!state.user)return;const [q,a,p]=await Promise.all([isAdmin()?state.client.from('questions').select('*').order('sort_order'):Promise.resolve({data:[],error:null}),state.client.from('attempts').select('*').order('started_at',{ascending:false}),state.client.from('profiles').select('*').order('created_at',{ascending:false})]);if(q.error||a.error||p.error){notice('Không đồng bộ được: '+(q.error||a.error||p.error).message);return}state.qs=isAdmin()?q.data.map(x=>({id:x.id,category:x.category,type:x.type,question:x.question,options:x.options,correct:x.correct,explanation:x.explanation,guide:x.guide,points:x.points})):[];state.attempts=a.data;state.profiles=p.data;if(isAdmin()){const r=await state.client.from('exam_sets').select('*').order('exam_month',{ascending:false});if(!r.error)state.examSets=r.data;else notice('Chưa tải được kỳ thi: '+r.error.message);await loadArchiveFlags()}}
+async function refreshCloud(){if(!state.client||!state.user)return;const [q,a,p]=await Promise.all([isAdmin()?state.client.from('questions').select('*').order('sort_order'):Promise.resolve({data:[],error:null}),state.client.from('attempts').select('*').order('started_at',{ascending:false}),state.client.from('profiles').select('*').order('created_at',{ascending:false})]);if(q.error||a.error||p.error){notice('Không đồng bộ được: '+(q.error||a.error||p.error).message);return}state.qs=isAdmin()?q.data.map(x=>({id:x.id,category:x.category,type:x.type,question:x.question,options:x.options,correct:x.correct,explanation:x.explanation,guide:x.guide,points:x.points})):[];state.attempts=a.data;state.profiles=p.data;if(isAdmin()){const r=await state.client.from('exam_sets').select('*').order('exam_month',{ascending:false});if(!r.error)state.examSets=r.data;else notice('Chưa tải được kỳ thi: '+r.error.message);await loadArchiveFlags();await loadQuestionPools()}}
 
 async function persistAttempt(a){if(state.client){const {error}=await state.client.from('attempts').upsert(a);if(error)throw error;await refreshCloud()}else{const idx=state.attempts.findIndex(x=>x.id===a.id);if(idx<0)state.attempts.unshift(a);else state.attempts[idx]=a;saveLocal()}}
 function render(){let active=!!state.user;$('#modePill').textContent=state.mode==='cloud'?'● CLOUD • SYNC':'● DEMO • LOCAL';$('#syncStatus').textContent=state.mode==='cloud'?'● Supabase trực tuyến':'● Dữ liệu trong trình duyệt';$('#identity').innerHTML=active?`<b>${esc(state.user.name)}</b><br><span>${esc(state.user.employee_code||'')} · ${isAdmin()?'QA / Quản trị':'Nhân viên'}</span>`:'Chưa đăng nhập';$('#logoutBtn').style.display=active?'block':'none';let links=!active?[]:isAdmin()?[['home','◫  Tổng quan QA'],['attempts','▤  Kết quả & chấm bài'],['staff','♙  Nhân viên'],['bank','▦  Ngân hàng câu hỏi'],['examsets','▣  Bộ đề theo tháng'],['setup','⚙  Cài đặt']]:[['home','◫  Trang chủ'],['exam','✎  Bài kiểm tra'],['history','▤  Kết quả của tôi'],['setup','⚙  Cài đặt']];$('#nav').innerHTML=links.map(([p,l])=>`<button onclick="setPage('${p}')" class="${state.page===p?'active':''}">${l}</button>`).join('');if(!active){$('#pageTitle').textContent='Đăng nhập';$('#view').innerHTML=renderAuth();return}const names={home:isAdmin()?'Dashboard QA':'Trang chủ học viên',exam:'Bài kiểm tra 50 câu',history:'Kết quả của tôi',attempts:'Kết quả và chấm tự luận',staff:'Quản lý nhân viên',bank:'Ngân hàng câu hỏi',examsets:'Quản lý bộ đề theo tháng',setup:'Cài đặt kết nối'};$('#pageTitle').textContent=names[state.page]||names.home;const el=$('#view');el.innerHTML=({home:isAdmin()?renderDashboard:renderStudent,exam:renderExam,history:renderHistory,attempts:renderAttempts,staff:renderStaff,bank:renderBank,examsets:renderExamSets,setup:renderSetup}[state.page]||renderStudent)();}
@@ -387,24 +388,74 @@ function setReportMonth(v){state.reportMonth=v;render()}
 function monthPicker(){return `<label style="margin:0">Kỳ thi <select onchange="setReportMonth(this.value)"><option value="all">Tất cả các tháng</option>${availableMonths().map(m=>`<option value="${m}" ${state.reportMonth===m?'selected':''}>${m}</option>`).join('')}</select></label>`}
 function monthlyComparison(){let months=availableMonths();if(!months.length)return '<p class="muted small">Chưa có bài thi đã nộp. Thống kê sẽ hiển thị sau kỳ đầu tiên.</p>';return `<div class="scroll"><table><tr><th>Tháng</th><th>Bài nộp</th><th>Đã chấm</th><th>Điểm TB</th><th>Tỷ lệ đạt</th></tr>${months.map(m=>{let arr=state.attempts.filter(a=>a.status==='submitted'&&String(a.exam_month||monthKey(a.started_at)).slice(0,7)===m),graded=arr.filter(a=>a.total_score!=null);return `<tr><td>${m}</td><td>${arr.length}</td><td>${graded.length}</td><td>${graded.length?(graded.reduce((s,a)=>s+Number(a.total_score),0)/graded.length).toFixed(1):'—'}</td><td>${graded.length?pct(100*graded.filter(a=>a.total_score>=80).length/graded.length):'—'}</td></tr>`}).join('')}</table></div>`}
 function nextMonth(){let d=new Date();return new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1)).toISOString().slice(0,7)}
+async function loadQuestionPools(){
+ if(!state.client||!isAdmin())return;
+ const {data,error}=await state.client.from('qa_exam_question_pools').select('exam_month,title,question_ids');
+ if(error){qaPoolsReady=false;return}
+ qaQuestionPools=new Map((data||[]).map(p=>[String(p.exam_month).slice(0,7),p]));
+ qaPoolsReady=true;
+}
+function examPoolSelection(){
+ const ids=state.selectedExamIds.length?state.selectedExamIds:latestQuestionSelection();
+ return ids.filter(id=>state.qs.some(q=>q.id===id&&!archivedQ.has(id)));
+}
+function examPoolCounts(ids){
+ const qs=ids.map(id=>state.qs.find(q=>q.id===id)).filter(Boolean);
+ return {mcq:qs.filter(q=>q.type==='mcq').length,essay:qs.filter(q=>q.type==='essay').length};
+}
+function takeFiftyForExam(ids){
+ const unique=[...new Set(ids)];
+ const qs=unique.map(id=>state.qs.find(q=>q.id===id)).filter(q=>q&&!archivedQ.has(q.id));
+ const mcq=qs.filter(q=>q.type==='mcq').slice(0,45);
+ const essay=qs.filter(q=>q.type==='essay').slice(0,5);
+ return mcq.length===45&&essay.length===5?[...mcq,...essay].map(q=>q.id):[];
+}
+async function saveExamQuestionPool(ids,month,title){
+ if(!state.client){
+  qaQuestionPools.set(month,{exam_month:month+'-01',title,question_ids:ids});
+  store('qaQuestionPools',[...qaQuestionPools]);
+  return;
+ }
+ if(!qaPoolsReady)throw Error('Chưa kích hoạt bảng lưu ngân hàng đề trong Supabase. Cần chạy file qa_exam_question_pools.sql.');
+ const {error}=await state.client.from('qa_exam_question_pools').upsert({exam_month:month+'-01',title,question_ids:ids,updated_at:new Date().toISOString()},{onConflict:'exam_month'});
+ if(error)throw error;
+ qaQuestionPools.set(month,{exam_month:month+'-01',title,question_ids:ids});
+}
+function loadQuestionPoolForMonth(){
+ const month=$('#planMonth')?.value;
+ if(!month)return;
+ const row=qaQuestionPools.get(month);
+ const fallback=state.examSets.find(x=>String(x.exam_month).slice(0,7)===month);
+ state.selectedExamIds=row?.question_ids||fallback?.question_ids||latestQuestionSelection();
+ if(row?.title)$('#planName').value=row.title;
+ const wasOpen=document.querySelector('#examAdvanced')?.open;
+ const container=document.querySelector('.exam-question-list');
+ if(container){
+  container.querySelectorAll('.exam-choice').forEach(input=>{input.checked=state.selectedExamIds.includes(input.value)});
+  setExamChoices();
+ }
+ if(wasOpen)document.querySelector('#examAdvanced')?.setAttribute('open','');
+}
+
 function renderExamSets(){
  if(!isAdmin())return '<p>Chỉ QA có quyền quản lý bộ đề.</p>';
  const sets=(state.examSets||[]).filter(x=>!archivedE.has(String(x.id)));
  const archivedSets=(state.examSets||[]).filter(x=>archivedE.has(String(x.id)));
  const chosen=state.selectedExamIds.length?state.selectedExamIds:latestQuestionSelection();
+ const counts=examPoolCounts(chosen);
  const published=sets.filter(s=>s.status==='published');
  return `<div class="panel">
  <h2>Quản lý bộ đề · Đơn giản hơn</h2>
  <p class="muted small"><b>Thi tự do:</b> Nếu hệ thống đang sử dụng chế độ thi tự do, QA không phải công bố bộ đề mỗi tháng. Câu hỏi trong Ngân hàng được quản lý riêng; công bố chỉ dùng khi muốn chốt một bộ đề cố định theo tháng.</p>
- <div class="formgrid"><div><label>Tháng áp dụng</label><input type="month" id="planMonth" value="${nextMonth()}"></div><div><label>Tên bộ đề</label><input id="planName" value="Bài kiểm tra CSKH định kỳ" maxlength="120"></div></div>
+ <div class="formgrid"><div><label>Tháng áp dụng</label><input type="month" id="planMonth" value="${nextMonth()}" onchange="loadQuestionPoolForMonth()"></div><div><label>Tên bộ đề</label><input id="planName" value="Bài kiểm tra CSKH định kỳ" maxlength="120"></div></div>
  <div class="toolbar" style="margin:16px 0">
  <button class="btn" onclick="quickPublishExamPlan()">✓ Tạo & công bố bộ đề (1 bước)</button>
  <button class="ghost" onclick="setPage('bank')">Quản lý câu hỏi</button>
  </div>
- <p class="muted small">Tạo nhanh sử dụng 45 câu trắc nghiệm và 5 câu tự luận, ưu tiên phiên bản mới nhất. Bạn được xem số lượng trước khi xác nhận. Nếu cần tự chọn từng câu, mở phần nâng cao bên dưới.</p>
+ <p class="muted small">Có thể chọn hơn 50 câu để lưu thành ngân hàng đề của tháng. Khi công bố, hệ thống lấy 45 trắc nghiệm và 5 tự luận từ những câu đã chọn; mỗi lượt thi vẫn gồm 50 câu, 45 phút và 100 điểm. Những câu còn lại được giữ trong ngân hàng tháng.</p>
  <details id="examAdvanced"><summary style="cursor:pointer;font-weight:700;padding:12px 0">Tùy chọn nâng cao: chọn câu / lưu bản nháp</summary>
- <div class="toolbar" style="margin:14px 0"><button class="ghost" onclick="selectInitialExamSet()">Chọn tự động 45 trắc nghiệm + 5 tự luận</button><button class="btn" onclick="saveExamPlan()">Lưu bộ đề nháp</button></div>
- <div class="notice">Đã chọn: <b id="selectedSummary">${chosen.length}</b> câu. Mỗi bộ đề cần đúng 45 trắc nghiệm + 5 tự luận.</div>
+ <div class="toolbar" style="margin:14px 0"><button class="ghost" onclick="selectInitialExamSet()">Chọn tự động 45 trắc nghiệm + 5 tự luận</button><button class="btn" onclick="saveExamPlan()">Lưu danh sách đã chọn</button></div>
+ <div class="notice">Đã chọn: <b id="selectedSummary">${chosen.length}</b> câu (<b id="selectedMcq">${counts.mcq}</b> trắc nghiệm, <b id="selectedEssay">${counts.essay}</b> tự luận). Có thể chọn trên 50 câu; để công bố cần ít nhất 45 trắc nghiệm và 5 tự luận.</div>
  <div class="exam-question-list">${state.qs.filter(q=>!archivedQ.has(q.id)).map(q=>`<div class="exam-q" style="display:block;padding:12px 14px"><div class="flex wrap" style="align-items:flex-start;gap:10px"><label style="display:flex;align-items:flex-start;gap:10px;flex:1;min-width:220px;margin:0;cursor:pointer"><input type="checkbox" class="exam-choice" value="${esc(q.id)}" ${chosen.includes(q.id)?'checked':''} onchange="setExamChoices()" style="width:auto;margin-top:4px"><span style="white-space:normal"><b>${esc(q.id)}</b> · ${q.type==='mcq'?'Trắc nghiệm':'Tự luận'} · ${esc(q.category)}<br>${esc(q.question)}</span></label><button class="ghost" type="button" onclick="toggleExamQuestionDetail(decodeURIComponent('${encodeURIComponent(q.id)}'))">Xem chi tiết</button><button class="ghost" type="button" onclick="editExamQuestion(decodeURIComponent('${encodeURIComponent(q.id)}'))">Sửa tại đây</button></div><div id="examDetail-${esc(q.id)}" class="exam-inline-detail" style="display:none;margin-top:12px"></div></div>`).join('')}</div>
  </details>
  </div>
@@ -454,15 +505,17 @@ async function quickPublishExamPlan(){
  const month=$('#planMonth')?.value,title=$('#planName')?.value.trim();
  if(!/^\d{4}-\d{2}$/.test(month)||!title)return notice('Nhập tháng và tên bộ đề');
  const exists=state.examSets.find(x=>String(x.exam_month).slice(0,7)===month);
- if(exists?.status==='published')return notice('Tháng này đã có bộ đề công bố. Bộ đề cũ được giữ để bảo vệ kết quả thi.');
- const manual=state.selectedExamIds.length===50?state.selectedExamIds:[];
- const valid=ids=>ids.length===50&&new Set(ids).size===50&&ids.every(id=>state.qs.some(q=>q.id===id))&&ids.filter(id=>state.qs.find(q=>q.id===id)?.type==='mcq').length===45&&ids.filter(id=>state.qs.find(q=>q.id===id)?.type==='essay').length===5;
- const ids=valid(manual)?manual:latestQuestionSelection();
- if(!valid(ids))return notice('Cần ít nhất 45 câu trắc nghiệm và 5 câu tự luận hợp lệ trong ngân hàng.');
- if(!confirm('Công bố bộ đề '+month+' với 45 câu trắc nghiệm và 5 câu tự luận? Sau khi công bố, bộ đề được khóa để giữ lịch sử.'))return;
+ if(exists?.status==='published')return notice('Tháng này đã công bố. Không ghi đè bộ đề đang sử dụng.');
+ const checked=[...document.querySelectorAll('.exam-choice:checked')].map(el=>el.value);
+ const ids=[...new Set(checked.length?checked:examPoolSelection())];
+ const selection=takeFiftyForExam(ids);
+ if(selection.length!==50)return notice('Cần ít nhất 45 câu trắc nghiệm và 5 tự luận hợp lệ trong danh sách đã chọn.');
+ const counts=examPoolCounts(ids);
+ if(!confirm('Bạn đã chọn '+ids.length+' câu ('+counts.mcq+' trắc nghiệm, '+counts.essay+' tự luận).\n\nHệ thống sẽ công bố 50 câu gồm 45 trắc nghiệm và 5 tự luận từ danh sách này. Những câu còn lại lưu ở ngân hàng tháng, chưa được phát cho nhân viên.\n\nTiếp tục công bố tháng '+month+'?'))return;
  try{
+  await saveExamQuestionPool(ids,month,title);
   if(state.client){
-   const payload={exam_month:month+'-01',title,question_ids:ids,status:'draft'};
+   const payload={exam_month:month+'-01',title,question_ids:selection,status:'draft'};
    const saved=await state.client.from('exam_sets').upsert(exists?{...payload,id:exists.id}:payload,{onConflict:'exam_month'}).select('id').single();
    if(saved.error)throw saved.error;
    const pub=await state.client.rpc('qa_publish_exam_set',{p_set_id:saved.data.id});
@@ -470,12 +523,12 @@ async function quickPublishExamPlan(){
    await refreshCloud();
   }else{
    state.examSets=state.examSets.filter(x=>String(x.exam_month).slice(0,7)!==month);
-   state.examSets.push({id:exists?.id||ID(),exam_month:month+'-01',title,question_ids:ids,status:'published'});
+   state.examSets.push({id:exists?.id||ID(),exam_month:month+'-01',title,question_ids:selection,status:'published'});
    saveLocal();
   }
   state.selectedExamIds=[];
   render();
-  notice('Đã tạo và công bố bộ đề '+month+' thành công.');
+  notice('Đã công bố 50 câu từ ngân hàng '+ids.length+' câu của tháng '+month+'.');
  }catch(e){notice('Không thể công bố: '+(e.message||e))}
 }
 function showExamQuestionDetail(id,edit){
@@ -540,8 +593,38 @@ async function saveExamQuestion(id,exists){
   if(btn){btn.disabled=false;btn.textContent='Lưu câu hỏi'}
  }
 }
-function setExamChoices(){state.selectedExamIds=[...document.querySelectorAll('.exam-choice:checked')].map(x=>x.value);const el=$('#selectedSummary');if(el)el.textContent=state.selectedExamIds.length}
+function setExamChoices(){state.selectedExamIds=[...document.querySelectorAll('.exam-choice:checked')].map(x=>x.value);const el=$('#selectedSummary');if(el)el.textContent=state.selectedExamIds.length;const counts=examPoolCounts(state.selectedExamIds);if($('#selectedMcq'))$('#selectedMcq').textContent=counts.mcq;if($('#selectedEssay'))$('#selectedEssay').textContent=counts.essay}
 function selectInitialExamSet(){state.selectedExamIds=latestQuestionSelection();render();document.querySelector('#examAdvanced')?.setAttribute('open','')}
 function loadExamPlan(id){let x=state.examSets.find(a=>a.id===id);if(!x||x.status!=='draft')return;state.selectedExamIds=x.question_ids;render();$('#planMonth').value=String(x.exam_month).slice(0,7);$('#planName').value=x.title;document.querySelector('#examAdvanced')?.setAttribute('open','')}
-async function saveExamPlan(){if(!isAdmin())return;setExamChoices();const arr=state.selectedExamIds.map(id=>state.qs.find(q=>q.id===id)),month=$('#planMonth').value,title=$('#planName').value.trim();if(!/^\d{4}-\d{2}$/.test(month)||!title)return notice('Nhập tháng và tên kỳ thi');if(arr.includes(undefined)||arr.length!==50||arr.filter(q=>q.type==='mcq').length!==45||arr.filter(q=>q.type==='essay').length!==5)return notice('Bộ đề phải gồm đúng 45 trắc nghiệm và 5 tự luận');let exists=state.examSets.find(x=>String(x.exam_month).slice(0,7)===month);if(exists?.status==='published')return notice('Kỳ thi đã công bố, không thể chỉnh sửa');let payload={exam_month:month+'-01',title,question_ids:state.selectedExamIds,status:'draft'};try{if(state.client){let r=await state.client.from('exam_sets').upsert(exists?{...payload,id:exists.id}:payload,{onConflict:'exam_month'}).select().single();if(r.error)throw r.error;await refreshCloud()}else{state.examSets=state.examSets.filter(x=>String(x.exam_month).slice(0,7)!==month);state.examSets.push({...payload,id:exists?.id||ID()});saveLocal()}notice('Đã lưu bản nháp kỳ thi');render()}catch(e){notice('Không lưu được: '+e.message)}}
+async function saveExamPlan(){
+ if(!isAdmin())return;
+ setExamChoices();
+ const ids=[...new Set(state.selectedExamIds)],month=$('#planMonth').value,title=$('#planName').value.trim();
+ if(!/^\d{4}-\d{2}$/.test(month)||!title)return notice('Nhập tháng và tên bộ đề.');
+ if(ids.some(id=>!state.qs.some(q=>q.id===id&&!archivedQ.has(id))))return notice('Danh sách có câu hỏi không hợp lệ hoặc đã ẩn.');
+ const sample=takeFiftyForExam(ids);
+ if(!sample.length)return notice('Cần ít nhất 45 câu trắc nghiệm và 5 tự luận để tạo đề.');
+ try{
+  await saveExamQuestionPool(ids,month,title);
+  // Existing published sets are not modified; the larger selection lives in QA's monthly pool.
+  const exists=state.examSets.find(x=>String(x.exam_month).slice(0,7)===month);
+  if(!exists||exists.status!=='published'){
+   const payload={exam_month:month+'-01',title,question_ids:sample,status:'draft'};
+   if(state.client){
+    const {error}=await state.client.from('exam_sets').upsert(exists?{...payload,id:exists.id}:payload,{onConflict:'exam_month'});
+    if(error)throw error;
+    await refreshCloud();
+   }else{
+    state.examSets=state.examSets.filter(x=>String(x.exam_month).slice(0,7)!==month);
+    state.examSets.push({...payload,id:exists?.id||ID()});saveLocal();
+   }
+  }
+  state.selectedExamIds=ids;
+  render();
+  if($('#planMonth'))$('#planMonth').value=month;
+  if($('#planName'))$('#planName').value=title;
+  document.querySelector('#examAdvanced')?.setAttribute('open','');
+  notice('Đã lưu ngân hàng tháng '+month+' gồm '+ids.length+' câu. Đề phát thi vẫn là 50 câu.');
+ }catch(e){notice('Chưa lưu được: '+(e.message||e))}
+}
 async function publishExamPlan(id){let x=state.examSets.find(e=>e.id===id);if(!x||!confirm(`Công bố bộ đề tháng ${String(x.exam_month).slice(0,7)}? Sau khi công bố không thể chỉnh sửa bộ đề.`))return;try{if(state.client){let r=await state.client.rpc('qa_publish_exam_set',{p_set_id:id});if(r.error)throw r.error;await refreshCloud()}else{x.status='published';saveLocal()}notice('Đã công bố bộ đề');render()}catch(e){notice('Không thể công bố: '+e.message)}}
