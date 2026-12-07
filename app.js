@@ -461,7 +461,67 @@ function renderExamSets(){
  </div>
  <div class="panel"><h2>Các bộ đề đã lưu</h2>
  ${published.length?'<p class="muted small">Bộ đề đã công bố được giữ nguyên để bảo toàn các lượt thi cũ.</p>':''}
- <div class="scroll"><table><tr><th>Tháng</th><th>Tên</th><th>Số câu</th><th>Trạng thái</th><th>Thao tác</th></tr>${sets.map(x=>`<tr><td>${esc(String(x.exam_month).slice(0,7))}</td><td>${esc(x.title)}</td><td>${Array.isArray(x.question_ids)?x.question_ids.length:'—'}</td><td><span class="tag ${x.status==='published'?'green':'orange'}">${x.status==='published'?'Đã công bố':'Bản nháp'}</span></td><td>${x.status==='draft'?`<button class="ghost" onclick="loadExamPlan('${x.id}')">Chỉnh bản nháp</button> <button class="btn" onclick="publishExamPlan('${x.id}')">Công bố</button> <button class="ghost danger" onclick="archiveExamSet('${x.id}')">Lưu trữ</button>`:`<button class="ghost danger" onclick="archiveExamSet('${x.id}')">Lưu trữ</button>`}</td></tr>`).join('')}</table></div><details style="margin-top:16px"><summary>Bộ đề đã lưu trữ (${archivedSets.length})</summary>${archivedSets.map(x=>`<div class="toolbar" style="padding:8px"><span>${esc(String(x.exam_month).slice(0,7))} — ${esc(x.title)}</span><button class="ghost" onclick="restoreExamSet('${x.id}')">Khôi phục</button></div>`).join('')}</details></div>`;
+ <div class="scroll"><table><tr><th>Tháng</th><th>Tên</th><th>Số câu</th><th>Trạng thái</th><th>Thao tác</th></tr>${sets.map(x=>`<tr><td>${esc(String(x.exam_month).slice(0,7))}</td><td>${esc(x.title)}</td><td>${Array.isArray(x.question_ids)?x.question_ids.length:'—'}</td><td><span class="tag ${x.status==='published'?'green':'orange'}">${x.status==='published'?'Đã công bố':'Bản nháp'}</span></td><td>${x.status==='draft'?`<button class="ghost" onclick="loadExamPlan('${x.id}')">Chỉnh bản nháp</button> <button class="ghost" onclick="renameDraftExamMonth('${x.id}')">Đổi tháng</button> <button class="ghost" onclick="copyExamQuestionsToMonth('${x.id}')">Chép câu sang tháng khác</button> <button class="btn" onclick="publishExamPlan('${x.id}')">Công bố</button> <button class="ghost danger" onclick="archiveExamSet('${x.id}')">Lưu trữ</button>`:`<button class="ghost danger" onclick="archiveExamSet('${x.id}')">Lưu trữ</button>`}</td></tr>`).join('')}</table></div><details style="margin-top:16px"><summary>Bộ đề đã lưu trữ (${archivedSets.length})</summary>${archivedSets.map(x=>`<div class="toolbar" style="padding:8px"><span>${esc(String(x.exam_month).slice(0,7))} — ${esc(x.title)}</span><button class="ghost" onclick="restoreExamSet('${x.id}')">Khôi phục</button></div>`).join('')}</details></div>`;
+}
+function monthlyAttemptExists(month){
+ return (state.attempts||[]).some(a=>String(a.exam_month||a.started_at||'').slice(0,7)===month);
+}
+async function renameDraftExamMonth(id){
+ if(!isAdmin())return notice('Chỉ QA được đổi tháng');
+ const exam=state.examSets.find(x=>x.id===id);
+ if(!exam||exam.status!=='draft')return notice('Chỉ đổi tháng được bộ đề nháp.');
+ const from=String(exam.exam_month).slice(0,7);
+ const to=prompt('Đổi bộ đề nháp '+from+' sang tháng nào? (YYYY-MM)',from);
+ if(to===null)return;
+ if(!/^\\d{4}-(0[1-9]|1[0-2])$/.test(to))return notice('Nhập tháng dạng YYYY-MM, ví dụ 2026-12.');
+ if(to===from)return;
+ if(state.examSets.some(x=>String(x.exam_month).slice(0,7)===to))return notice('Tháng '+to+' đã có bộ đề. Hãy dùng "Chép câu sang tháng khác" để giữ cả hai.');
+ if(qaQuestionPools.has(from)||qaQuestionPools.has(to))return notice('Tháng gốc hoặc tháng đích đã có ngân hàng câu hỏi riêng. Dùng "Chép câu sang tháng khác" để không làm mất danh sách đã chọn.');
+ if(monthlyAttemptExists(from))return notice('Tháng '+from+' đã có lượt thi. Không đổi tháng bộ đề cũ.');
+ if(!confirm('Đổi bản nháp từ '+from+' sang '+to+'? Không thay đổi câu hỏi hoặc kết quả thi.'))return;
+ try{
+  if(state.client){
+   const q=await state.client.from('attempts').select('id',{count:'exact',head:true}).eq('exam_month',from+'-01');
+   if(q.error)throw q.error;
+   if(q.count>0)throw Error('Tháng gốc đã có lượt thi.');
+   const {data,error}=await state.client.from('exam_sets').update({exam_month:to+'-01'}).eq('id',id).eq('status','draft').select('id');
+   if(error)throw error;
+   if(!data?.some(x=>x.id===id))throw Error('Database từ chối đổi tháng bản nháp.');
+   await refreshCloud();
+  }else{
+   exam.exam_month=to+'-01';saveLocal();
+  }
+  state.selectedExamIds=[];render();
+  notice('Đã đổi bộ đề nháp '+from+' thành '+to+'.');
+ }catch(e){notice('Chưa đổi được tháng: '+(e.message||e))}
+}
+async function copyExamQuestionsToMonth(id){
+ if(!isAdmin())return notice('Chỉ QA được sao chép câu hỏi');
+ const exam=state.examSets.find(x=>x.id===id);if(!exam)return notice('Không tìm thấy bộ đề');
+ const from=String(exam.exam_month).slice(0,7);
+ const to=prompt('Chép các câu đã chọn từ '+from+' sang tháng nào? (YYYY-MM)','2026-12');
+ if(to===null)return;
+ if(!/^\\d{4}-(0[1-9]|1[0-2])$/.test(to))return notice('Nhập tháng dạng YYYY-MM.');
+ if(from===to)return notice('Hai tháng đang trùng nhau.');
+ if(state.client&&!qaPoolsReady)return notice('Chưa kết nối bảng ngân hàng câu hỏi theo tháng trong Supabase.');
+ // Copy the full monthly pool, rather than just the 50 issued exam questions.
+ const source=qaQuestionPools.get(from);
+ const fromIds=Array.isArray(source?.question_ids)?source.question_ids:(Array.isArray(exam.question_ids)?exam.question_ids:[]);
+ if(!fromIds.length)return notice('Bộ đề nguồn chưa có câu hỏi.');
+ const previous=qaQuestionPools.get(to);
+ const toIds=Array.isArray(previous?.question_ids)?previous.question_ids:[];
+ const merged=[...new Set([...toIds,...fromIds])];
+ if(!confirm('Tháng '+from+' có '+fromIds.length+' câu. Tháng '+to+' đã có '+toIds.length+' câu.\\n\\nChép và gộp thành '+merged.length+' mã câu (không xóa câu nào)?\\n\\nBộ đề đã lưu và các lượt thi cũ sẽ KHÔNG thay đổi.'))return;
+ try{
+  const title=previous?.title||source?.title||exam.title||'Bài kiểm tra CSKH định kỳ';
+  await saveExamQuestionPool(merged,to,title);
+  state.selectedExamIds=merged;
+  render();
+  if($('#planMonth'))$('#planMonth').value=to;
+  if($('#planName'))$('#planName').value=title;
+  document.querySelector('#examAdvanced')?.setAttribute('open','');
+  notice('Đã chép '+fromIds.length+' câu từ '+from+' sang ngân hàng '+to+'. Danh sách tháng '+to+' hiện có '+merged.length+' mã.');
+ }catch(e){notice('Chưa chép được câu hỏi: '+(e.message||e))}
 }
 async function deleteExamPlan(id){
  if(!isAdmin())return notice('Chỉ QA được xóa bộ đề.');
