@@ -414,6 +414,11 @@ function takeFiftyForExam(ids){
  const essay=qs.filter(q=>q.type==='essay').slice(0,5);
  return mcq.length===45&&essay.length===5?[...mcq,...essay].map(q=>q.id):[];
 }
+async function backendSupportsLongExam(count){
+ if(count<=50||!state.client)return true;
+ const {data,error}=await state.client.rpc('cskh_supported_exam_size');
+ return !error&&Number(data)>=count;
+}
 async function saveExamQuestionPool(ids,month,title){
  if(!state.client){
   qaQuestionPools.set(month,{exam_month:month+'-01',title,question_ids:ids});
@@ -577,6 +582,7 @@ async function quickPublishExamPlan(){
  const split=examPoolCounts(selection);
  if(split.mcq<45||split.essay<5)return notice('Cần tối thiểu 45 trắc nghiệm và 5 tự luận.');
  const counts=examPoolCounts(ids);
+ if(!(await backendSupportsLongExam(selection.length)))return notice('Bộ đề đã chọn '+selection.length+' câu nhưng Supabase vẫn phát tối đa 50. Cần chạy bản SQL nâng cấp 84 câu trước khi công bố.');
  if(!confirm('Bạn đã chọn '+ids.length+' câu ('+counts.mcq+' trắc nghiệm, '+counts.essay+' tự luận).\n\nHệ thống sẽ đề nghị công bố TOÀN BỘ số câu đã chọn để nhân viên làm trong một lượt. Yêu cầu Supabase đã hỗ trợ đề dài hơn 50 câu.\n\nTiếp tục công bố tháng '+month+'?'))return;
  try{
   await saveExamQuestionPool(ids,month,title);
@@ -675,7 +681,8 @@ async function saveExamPlan(){
   await saveExamQuestionPool(ids,month,title);
   // Existing published sets are not modified; the larger selection lives in QA's monthly pool.
   const exists=state.examSets.find(x=>String(x.exam_month).slice(0,7)===month);
-  if(!exists||exists.status!=='published'){
+  const canPublish=await backendSupportsLongExam(sample.length);
+  if(canPublish&&(!exists||exists.status!=='published')){
    const payload={exam_month:month+'-01',title,question_ids:sample,status:'draft'};
    if(state.client){
     const {error}=await state.client.from('exam_sets').upsert(exists?{...payload,id:exists.id}:payload,{onConflict:'exam_month'});
@@ -691,7 +698,7 @@ async function saveExamPlan(){
   if($('#planMonth'))$('#planMonth').value=month;
   if($('#planName'))$('#planName').value=title;
   document.querySelector('#examAdvanced')?.setAttribute('open','');
-  notice('Đã lưu '+ids.length+' câu. Nếu chưa cập nhật quy tắc Supabase, hệ thống có thể chưa cho công bố đề dài.');
+  notice('Đã lưu '+ids.length+' câu vào ngân hàng tháng.'+(sample.length>50&&!await backendSupportsLongExam(sample.length)?' Chưa công bố: cần cập nhật hàm phát đề Supabase.':''));
  }catch(e){notice('Chưa lưu được: '+(e.message||e))}
 }
 async function publishExamPlan(id){let x=state.examSets.find(e=>e.id===id);if(!x||!confirm(`Công bố bộ đề tháng ${String(x.exam_month).slice(0,7)}? Sau khi công bố không thể chỉnh sửa bộ đề.`))return;try{if(state.client){let r=await state.client.rpc('qa_publish_exam_set',{p_set_id:id});if(r.error)throw r.error;await refreshCloud()}else{x.status='published';saveLocal()}notice('Đã công bố bộ đề');render()}catch(e){notice('Không thể công bố: '+e.message)}}
