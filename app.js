@@ -470,10 +470,40 @@ function renderExamSets(){
  </div>
  <div class="panel"><h2>Các bộ đề đã lưu</h2>
  ${published.length?'<p class="muted small">Bộ đề đã công bố được giữ nguyên để bảo toàn các lượt thi cũ.</p>':''}
- <div class="scroll"><table><tr><th>Tháng</th><th>Tên</th><th>Số câu</th><th>Trạng thái</th><th>Thao tác</th></tr>${sets.map(x=>`<tr><td>${esc(String(x.exam_month).slice(0,7))}</td><td>${esc(x.title)}</td><td>${Array.isArray(x.question_ids)?x.question_ids.length:'—'}</td><td><span class="tag ${x.status==='published'?'green':'orange'}">${x.status==='published'?'Đã công bố':'Bản nháp'}</span></td><td>${x.status==='draft'?`<button class="ghost" onclick="loadExamPlan('${x.id}')">Chỉnh bản nháp</button> <button class="ghost" onclick="renameDraftExamMonth('${x.id}')">Đổi tháng</button> <button class="ghost" onclick="copyExamQuestionsToMonth('${x.id}')">Chép câu sang tháng khác</button> <button class="btn" onclick="publishExamPlan('${x.id}')">Công bố</button> <button class="ghost danger" onclick="archiveExamSet('${x.id}')">Lưu trữ</button>`:`<button class="ghost danger" onclick="archiveExamSet('${x.id}')">Lưu trữ</button>`}</td></tr>`).join('')}</table></div><details style="margin-top:16px"><summary>Bộ đề đã lưu trữ (${archivedSets.length})</summary>${archivedSets.map(x=>`<div class="toolbar" style="padding:8px"><span>${esc(String(x.exam_month).slice(0,7))} — ${esc(x.title)}</span><button class="ghost" onclick="restoreExamSet('${x.id}')">Khôi phục</button></div>`).join('')}</details></div>`;
+ <div class="scroll"><table><tr><th>Tháng</th><th>Tên</th><th>Số câu</th><th>Trạng thái</th><th>Thao tác</th></tr>${sets.map(x=>`<tr><td>${esc(String(x.exam_month).slice(0,7))}</td><td>${esc(x.title)}</td><td>${Array.isArray(x.question_ids)?x.question_ids.length:'—'}</td><td><span class="tag ${x.status==='published'?'green':'orange'}">${x.status==='published'?'Đã công bố':'Bản nháp'}</span></td><td>${x.status==='draft'?`<button class="ghost" onclick="loadExamPlan('${x.id}')">Chỉnh bản nháp</button> <button class="btn" onclick="syncMonthlyPoolIntoDraft('${x.id}')">Đồng bộ câu vào đề</button> <button class="ghost" onclick="renameDraftExamMonth('${x.id}')">Đổi tháng</button> <button class="ghost" onclick="copyExamQuestionsToMonth('${x.id}')">Chép câu sang tháng khác</button> <button class="btn" onclick="publishExamPlan('${x.id}')">Công bố</button> <button class="ghost danger" onclick="archiveExamSet('${x.id}')">Lưu trữ</button>`:`<button class="ghost danger" onclick="archiveExamSet('${x.id}')">Lưu trữ</button>`}</td></tr>`).join('')}</table></div><details style="margin-top:16px"><summary>Bộ đề đã lưu trữ (${archivedSets.length})</summary>${archivedSets.map(x=>`<div class="toolbar" style="padding:8px"><span>${esc(String(x.exam_month).slice(0,7))} — ${esc(x.title)}</span><button class="ghost" onclick="restoreExamSet('${x.id}')">Khôi phục</button></div>`).join('')}</details></div>`;
 }
 function monthlyAttemptExists(month){
  return (state.attempts||[]).some(a=>String(a.exam_month||a.started_at||'').slice(0,7)===month);
+}
+async function syncMonthlyPoolIntoDraft(id){
+ if(!isAdmin())return notice('Chỉ QA được đồng bộ bộ đề');
+ const x=state.examSets.find(e=>e.id===id);
+ if(!x||x.status!=='draft')return notice('Chỉ đồng bộ được bộ đề nháp.');
+ const month=String(x.exam_month).slice(0,7);
+ const pool=qaQuestionPools.get(month);
+ const ids=Array.isArray(pool?.question_ids)?[...new Set(pool.question_ids)]:[];
+ if(!ids.length)return notice('Tháng '+month+' chưa có danh sách câu hỏi đã lưu.');
+ if(ids.length!==pool.question_ids.length)return notice('Ngân hàng có mã câu hỏi bị trùng, cần rà soát.');
+ if(ids.some(key=>archivedQ.has(key)||!state.qs.some(q=>q.id===key)))return notice('Ngân hàng có câu đã ẩn hoặc không còn tồn tại. Hãy rà soát trước.');
+ const mix=examPoolCounts(ids);
+ if(ids.length<50||mix.mcq<45||mix.essay<5)return notice('Cần ít nhất 45 trắc nghiệm và 5 tự luận để phát đề.');
+ if(!(await backendSupportsLongExam(ids.length)))return notice('Máy chủ chưa xác nhận đã nâng cấp để thi '+ids.length+' câu. Hãy chạy đầy đủ bản SQL 84 câu trước.');
+ if(!confirm('Cập nhật bản nháp tháng '+month+' từ '+(x.question_ids?.length||0)+' lên '+ids.length+' câu? Các lượt thi đã bắt đầu vẫn giữ nguyên bản chụp.'))return;
+ try{
+  if(state.client){
+   const {data,error}=await state.client.from('exam_sets').update({question_ids:ids,title:pool.title||x.title}).eq('id',id).eq('status','draft').select('id,question_ids').single();
+   if(error)throw error;
+   if(!data||data.question_ids.length!==ids.length)throw Error('Đồng bộ chưa được xác nhận.');
+   await refreshCloud();
+  }else{
+   x.question_ids=ids;x.title=pool.title||x.title;saveLocal();
+  }
+  state.selectedExamIds=ids;
+  render();
+  if($('#planMonth'))$('#planMonth').value=month;
+  document.querySelector('#examAdvanced')?.setAttribute('open','');
+  notice('Đã đồng bộ '+ids.length+' câu vào bản nháp tháng '+month+'. Chưa tự công bố.');
+ }catch(e){notice('Chưa đồng bộ được: '+(e.message||e))}
 }
 async function renameDraftExamMonth(id){
  if(!isAdmin())return notice('Chỉ QA được đổi tháng');
